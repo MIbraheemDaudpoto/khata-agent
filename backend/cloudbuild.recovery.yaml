@@ -1,0 +1,11 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-f"
+      - "Dockerfile.recovery"
+      - "-t"
+      - "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-agent/recovery-agent:latest"
+      - "."
+images:
+  - "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-agent/recovery-agent:latest"

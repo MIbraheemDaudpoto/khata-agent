@@ -1,0 +1,11 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-f"
+      - "Dockerfile.root"
+      - "-t"
+      - "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-agent/root-agent:latest"
+      - "."
+images:
+  - "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-agent/root-agent:latest"

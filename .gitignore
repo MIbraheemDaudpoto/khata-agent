@@ -1,0 +1,45 @@
+# Dependencies & Virtual Environments
+node_modules/
+**/node_modules/
+.venv/
+**/.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environment & Secret Files (keep clean .env.example templates)
+.env
+.env*
+**/.env
+**/.env*
+!.env.example
+!**/.env.example
+
+# Credential & Service-Account Keys
+*.pem
+*.key
+*.p12
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*credentials*.json
+*adc*.json
+service-account-key.json
+backend/data/firestore_local.json
+
+# Next.js & Build Outputs
+.next/
+**/.next/
+out/
+build/
+dist/
+coverage/
+*.tsbuildinfo
+.vercel/
+
+# OS / Editor / Local Agent Workspace Files
+.DS_Store
+.agents/
