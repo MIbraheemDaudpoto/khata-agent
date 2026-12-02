@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { fetchExpenses } from "@/lib/api";
+import { computeCustomerBalanceAtDate, getPktDateKey } from "@/lib/format";
 import type { ClosingSummaryResponse, Customer, Expense, Transaction } from "@/lib/types";
 
 interface ClosingSummaryModalProps {
@@ -33,37 +34,48 @@ export default function ClosingSummaryModal({
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [expensesByDate, setExpensesByDate] = useState<Record<string, Expense[]>>({});
   const [loadingDate, setLoadingDate] = useState<string | null>(null);
+  const fetchedDatesRef = useRef<Set<string>>(new Set());
 
   const todayStr = summary?.date || "";
   const activeDate = selectedDate || todayStr;
   const isToday = !activeDate || activeDate === todayStr;
 
   useEffect(() => {
-    if (!open || !activeDate || isToday || expensesByDate[activeDate] !== undefined) {
+    if (!open || !activeDate || isToday || fetchedDatesRef.current.has(activeDate)) {
       return;
     }
     let cancelled = false;
     fetchExpenses(activeDate)
       .then((res) => {
+        fetchedDatesRef.current.add(activeDate);
         if (cancelled) return;
         setExpensesByDate((prev) => ({ ...prev, [activeDate]: res.expenses || [] }));
+        setLoadingDate((cur) => (cur === activeDate ? null : cur));
       })
       .catch(() => {
+        fetchedDatesRef.current.add(activeDate);
         if (cancelled) return;
         setExpensesByDate((prev) => ({ ...prev, [activeDate]: [] }));
+        setLoadingDate((cur) => (cur === activeDate ? null : cur));
       })
       .finally(() => {
-        if (!cancelled) {
-          setLoadingDate((cur) => (cur === activeDate ? null : cur));
-        }
+        setLoadingDate((cur) => (cur === activeDate ? null : cur));
       });
     return () => {
       cancelled = true;
     };
-  }, [open, activeDate, isToday, expensesByDate]);
+  }, [open, activeDate, isToday]);
+
+  const isLoadingPastExpenses =
+    open &&
+    !isToday &&
+    Boolean(activeDate) &&
+    expensesByDate[activeDate] === undefined &&
+    loadingDate === activeDate;
 
   const handleClose = () => {
     setSelectedDate(null);
+    setLoadingDate(null);
     onClose();
   };
 
@@ -81,6 +93,9 @@ export default function ClosingSummaryModal({
         expensesCount: summary.expensesCountToday ?? 0,
         expensesList: summary.expensesList || [],
         netCashFlow: recovered - expensesTotal,
+        totalOutstanding: summary.totalOutstandingKhata,
+        activeCreditCustomers: summary.activeCreditCustomers,
+        totalCustomers: summary.totalCustomers,
         paymentByMethod: summary.paymentByMethod || {},
         transactions: summary.todayTransactions || [],
       };
@@ -91,11 +106,23 @@ export default function ClosingSummaryModal({
     let udhaarCount = 0;
     let wasooliTotal = 0;
     let wasooliCount = 0;
+    let totalOutstanding = 0;
+    let activeCreditCustomers = 0;
     const paymentByMethod: Record<string, number> = {};
 
     for (const cust of customers) {
+      const balAtDate = computeCustomerBalanceAtDate(
+        cust.transactions || [],
+        cust.currentBalance,
+        activeDate
+      );
+      totalOutstanding += balAtDate;
+      if (balAtDate > 0) activeCreditCustomers += 1;
+
       for (const tx of cust.transactions || []) {
-        const txDate = tx.date || (tx.timestamp ? tx.timestamp.slice(0, 10) : "");
+        const txDate = tx.timestamp
+          ? getPktDateKey(tx.timestamp)
+          : (tx.date || "").slice(0, 10);
         if (txDate !== activeDate) continue;
         dayTxs.push({
           ...tx,
@@ -137,6 +164,9 @@ export default function ClosingSummaryModal({
       expensesCount: dayExpenses.length,
       expensesList: dayExpenses,
       netCashFlow: Math.round((roundWasooli - expensesTotal) * 100) / 100,
+      totalOutstanding: Math.round(totalOutstanding * 100) / 100,
+      activeCreditCustomers,
+      totalCustomers: customers.length || summary.totalCustomers,
       paymentByMethod,
       transactions: dayTxs,
     };
@@ -227,8 +257,11 @@ export default function ClosingSummaryModal({
                 </div>
               </div>
 
-              {loadingDate === activeDate && (
-                <div className="flex items-center gap-2 text-xs text-slate-500">
+              {isLoadingPastExpenses && (
+                <div
+                  data-testid="past-expenses-loading"
+                  className="flex items-center gap-2 text-xs text-slate-500"
+                >
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0F6B4E]" />
                   {activeDate} ke roznamcha expenses load ho rahe hain...
                 </div>
@@ -317,18 +350,23 @@ export default function ClosingSummaryModal({
               {/* Totals & Overdue Alert */}
               <div className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-600">Total Outstanding Khata</span>
-                  <span className="font-extrabold text-slate-900 tabular-nums">
-                    Rs. {summary.totalOutstandingKhata.toLocaleString("en-PK")}
+                  <span className="text-slate-600">
+                    {isToday ? "Total Outstanding Khata" : `Total Outstanding Khata (${activeDate})`}
+                  </span>
+                  <span
+                    data-testid="closing-total-outstanding"
+                    className="font-extrabold text-slate-900 tabular-nums"
+                  >
+                    Rs. {dayStats.totalOutstanding.toLocaleString("en-PK")}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span>Active Credit Customers</span>
-                  <span className="tabular-nums">
-                    {summary.activeCreditCustomers} / {summary.totalCustomers}
+                  <span data-testid="closing-active-customers" className="tabular-nums">
+                    {dayStats.activeCreditCustomers} / {dayStats.totalCustomers}
                   </span>
                 </div>
-                {summary.overdueOver30DaysCount > 0 && (
+                {isToday && summary.overdueOver30DaysCount > 0 && (
                   <div className="mt-2 flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-800">
                     <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
                     <span className="tabular-nums">

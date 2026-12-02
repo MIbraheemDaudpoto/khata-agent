@@ -3,7 +3,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   Clock,
+  ListOrdered,
+  Mic,
   Receipt,
   RefreshCw,
   Search,
@@ -18,26 +21,31 @@ import ClosingSummaryModal from "@/components/ClosingSummaryModal";
 import CustomerCard from "@/components/CustomerCard";
 import CustomerHistoryModal from "@/components/CustomerHistoryModal";
 import OverdueAgingTab from "@/components/OverdueAgingTab";
+import RoznamchaTransactionsTab from "@/components/RoznamchaTransactionsTab";
 import VoiceAssistantPanel, { type AgentTurnInput } from "@/components/VoiceAssistantPanel";
 import {
   ApiError,
   confirmProposal,
   discardProposal,
+  fetchAllTransactions,
   fetchChatHistory,
   fetchClosingSummary,
   fetchCustomers,
   fetchHealth,
   fetchOverdue,
   getSessionId,
-  sendToAgent,
+  streamAgent,
 } from "@/lib/api";
 import { toShortReceiptId } from "@/lib/format";
 import type {
+  ActionCard,
   ChatTurn,
   ClosingSummaryResponse,
   ConfirmedReceipt,
   Customer,
   HealthResponse,
+  LedgerFeedTransaction,
+  LiveExecutionStep,
   OverdueResponse,
   Proposal,
   TraceStep,
@@ -45,19 +53,22 @@ import type {
 } from "@/lib/types";
 
 export default function KhataHomePage() {
-  const [activeTab, setActiveTab] = useState<"customers" | "overdue">("customers");
+  const [mobilePane, setMobilePane] = useState<"munshi" | "ledger">("munshi");
+  const [activeTab, setActiveTab] = useState<"customers" | "transactions" | "overdue">("customers");
   const [search, setSearch] = useState("");
   const [initialLoading, setInitialLoading] = useState(true);
   const [lastTurn, setLastTurn] = useState<AgentTurnInput | null>(null);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [allTransactions, setAllTransactions] = useState<LedgerFeedTransaction[]>([]);
   const [totalReceivable, setTotalReceivable] = useState(0);
   const [overdueData, setOverdueData] = useState<OverdueResponse | null>(null);
   const [closingSummary, setClosingSummary] = useState<ClosingSummaryResponse | null>(null);
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [addCustomerModalOpen, setAddCustomerModalOpen] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
   const [lastUserPrompt, setLastUserPrompt] = useState<string | null>(null);
   const [agentReply, setAgentReply] = useState<string | null>(null);
@@ -78,22 +89,45 @@ export default function KhataHomePage() {
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [liveSteps, setLiveSteps] = useState<LiveExecutionStep[]>([]);
+  const [activeActionCard, setActiveActionCard] = useState<ActionCard | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const traceCountRef = useRef(0);
+  useEffect(() => {
+    traceCountRef.current = trace.length;
+  }, [trace]);
+
+  const triggerHighlight = useCallback((id?: string | null) => {
+    if (!id) return;
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    setHighlightedId(id);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedId(null);
+    }, 3500);
+  }, []);
 
   const loadLedger = useCallback(async () => {
-    const [h, custRes, ovRes, summaryRes, historyRes] = await Promise.all([
+    const [h, custRes, ovRes, summaryRes, historyRes, txRes] = await Promise.all([
       fetchHealth().catch(() => null),
       fetchCustomers(),
       fetchOverdue(1),
       fetchClosingSummary().catch(() => null),
-      fetchChatHistory(50).catch(() => null),
+      fetchChatHistory(50)
+        .catch(() => fetchChatHistory(50))
+        .catch(() => null),
+      fetchAllTransactions(100).catch(() => null),
     ]);
     if (h) setHealth(h);
     setCustomers(custRes.customers);
     setTotalReceivable(custRes.totalReceivable);
     setOverdueData(ovRes);
     if (summaryRes) setClosingSummary(summaryRes);
-    if (historyRes) setChatHistory(historyRes.turns || []);
+    if (txRes) setAllTransactions(txRes.transactions || []);
+    if (historyRes) {
+      setChatHistory(historyRes.turns || []);
+    }
     setHasLoadedLedger(true);
     setLedgerLoadError(null);
   }, []);
@@ -119,12 +153,15 @@ export default function KhataHomePage() {
     let active = true;
     (async () => {
       try {
-        const [h, custRes, ovRes, summaryRes, historyRes] = await Promise.all([
+        const [h, custRes, ovRes, summaryRes, historyRes, txRes] = await Promise.all([
           fetchHealth().catch(() => null),
           fetchCustomers(),
           fetchOverdue(1),
           fetchClosingSummary().catch(() => null),
-          fetchChatHistory(50).catch(() => null),
+          fetchChatHistory(50)
+            .catch(() => fetchChatHistory(50))
+            .catch(() => null),
+          fetchAllTransactions(100).catch(() => null),
         ]);
         if (!active) return;
         if (h) setHealth(h);
@@ -132,7 +169,18 @@ export default function KhataHomePage() {
         setTotalReceivable(custRes.totalReceivable);
         setOverdueData(ovRes);
         if (summaryRes) setClosingSummary(summaryRes);
-        if (historyRes) setChatHistory(historyRes.turns || []);
+        if (txRes) setAllTransactions(txRes.transactions || []);
+        if (historyRes) {
+          const turns = historyRes.turns || [];
+          setChatHistory(turns);
+          if (traceCountRef.current === 0) {
+            const withTrace = turns.find((t) => Array.isArray(t.trace) && t.trace.length > 0);
+            if (withTrace?.trace) {
+              setTrace(withTrace.trace);
+              setA2aDelegated(Boolean(withTrace.trace_summary?.a2a_delegated));
+            }
+          }
+        }
         setHasLoadedLedger(true);
         setLedgerLoadError(null);
       } catch (err) {
@@ -175,6 +223,11 @@ export default function KhataHomePage() {
     setIsLoading(true);
     setError(null);
     setActiveProposal(null);
+    setActiveActionCard(null);
+    setTrace([]);
+    setA2aDelegated(false);
+    setLiveStatus("Samajh raha hoon...");
+    setLiveSteps([]);
     setConfirmError(null);
     setTransactionState("preparing");
 
@@ -188,8 +241,10 @@ export default function KhataHomePage() {
       setLastUserPrompt(input.text);
     }
 
+    let mutatedTargetId: string | null = null;
+
     try {
-      const res = await sendToAgent(
+      const res = await streamAgent(
         {
           text: input.text,
           audio_base64: input.audioBase64,
@@ -197,6 +252,71 @@ export default function KhataHomePage() {
           image_base64: input.imageBase64,
           image_mime_type: input.imageMimeType,
           session_id: getSessionId(),
+        },
+        {
+          onStatus: (msg) => setLiveStatus(msg),
+          onToolCall: (ev) => {
+            setLiveSteps((prev) => [
+              ...prev,
+              {
+                id: `${ev.tool}-${ev.step}`,
+                step: ev.step,
+                agent: ev.agent,
+                tool: ev.tool,
+                args: ev.args,
+                status: ev.tool === "transfer_to_agent" ? "a2a" : "running",
+                timestamp: ev.timestamp,
+              },
+            ]);
+          },
+          onToolResult: (ev) => {
+            if (ev.result && typeof ev.result === "object") {
+              const r = ev.result as Record<string, unknown>;
+              if (typeof r.txId === "string") mutatedTargetId = r.txId;
+              else if (typeof r.customer_id === "string") mutatedTargetId = r.customer_id;
+              else if (r.customer && typeof r.customer === "object") {
+                const c = r.customer as Record<string, unknown>;
+                if (typeof c.id === "string") mutatedTargetId = c.id;
+              }
+            }
+            setLiveSteps((prev) => {
+              const idx = [...prev]
+                .reverse()
+                .findIndex((s) => s.tool === ev.tool && s.status === "running");
+              if (idx === -1) return prev;
+              const targetIdx = prev.length - 1 - idx;
+              const next = [...prev];
+              next[targetIdx] = {
+                ...next[targetIdx],
+                status: ev.tool === "transfer_to_agent" ? "a2a" : "done",
+                result: ev.result,
+                durationMs: ev.duration_ms,
+              };
+              return next;
+            });
+          },
+          onA2aEvent: (ev) => {
+            setA2aDelegated(true);
+            if (ev.status === "delegated") {
+              setLiveSteps((prev) => [
+                ...prev,
+                {
+                  id: `a2a-${ev.target}-${Date.now()}`,
+                  step: ev.step || prev.length + 1,
+                  agent: "khata_root_agent",
+                  tool: `A2A → ${ev.target}`,
+                  status: "a2a",
+                  timestamp: ev.timestamp || new Date().toISOString(),
+                  detail: ev.detail,
+                },
+              ]);
+            }
+          },
+          onActionCard: (card) => {
+            if (card.type !== "proposal") {
+              setActiveActionCard(card);
+            }
+          },
         },
         controller.signal
       );
@@ -225,6 +345,9 @@ export default function KhataHomePage() {
         setActiveProposal(null);
         setTransactionState(null);
         await refreshData();
+        if (res.mutated && mutatedTargetId) {
+          triggerHighlight(mutatedTargetId);
+        }
       }
     } catch (err) {
       setTransactionState(null);
@@ -305,6 +428,7 @@ export default function KhataHomePage() {
       setTtsAudioBase64(res.tts_audio_base64 ?? null);
       setTtsMimeType(res.tts_mime_type || "audio/mpeg");
       await refreshData();
+      triggerHighlight(activeProposal.customer_id || stableTxId);
     } catch (err) {
       if (err instanceof ApiError && err.status === 410) {
         setTransactionState("expired");
@@ -380,7 +504,7 @@ export default function KhataHomePage() {
     <div className="min-h-screen pb-10">
       {/* Sticky Top Bar */}
       <header className="sticky top-0 z-30 border-b border-emerald-950/10 bg-[#0A513B] text-white shadow-sm">
-        <div className="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/15 border border-white/15">
               <Store className="h-5 w-5 text-emerald-100" />
@@ -419,8 +543,38 @@ export default function KhataHomePage() {
         </div>
       </header>
 
-      {/* Main Mobile-First Container */}
-      <main className="mx-auto max-w-2xl px-3.5 sm:px-4 pt-4 space-y-4">
+      {/* Mobile Pane Switcher (< lg) */}
+      <div className="lg:hidden sticky top-[61px] z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs px-3.5 py-2">
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setMobilePane("munshi")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+              mobilePane === "munshi"
+                ? "bg-[#0F6B4E] text-white shadow-2xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5" />
+            AI Munshi
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePane("ledger")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+              mobilePane === "ledger"
+                ? "bg-[#0F6B4E] text-white shadow-2xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Shop Ledger ({customers.length})
+          </button>
+        </div>
+      </div>
+
+      {/* Main Split-Screen Workspace Container */}
+      <main className="mx-auto max-w-7xl px-3.5 sm:px-5 pt-4 space-y-4">
         {/* Status Banner if Gemini Key not yet set */}
         {health && !health.geminiKeyConfigured && (
           <div className="flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
@@ -435,35 +589,59 @@ export default function KhataHomePage() {
           </div>
         )}
 
-        {/* Hold-to-Talk & Agent Reply */}
-        <VoiceAssistantPanel
-          lastUserPrompt={lastUserPrompt}
-          agentReply={agentReply}
-          spokenReply={spokenReply}
-          ttsAudioBase64={ttsAudioBase64}
-          ttsMimeType={ttsMimeType}
-          a2aDelegated={a2aDelegated}
-          isLoading={isLoading}
-          error={error}
-          consecutiveFailures={consecutiveFailures}
-          pastTurns={chatHistory.filter((t) => t.turn_id !== activeTurnId)}
-          activeProposal={activeProposal}
-          transactionState={transactionState}
-          confirmedReceipt={confirmedReceipt}
-          confirmError={confirmError}
-          onSendTurn={handleSendTurn}
-          onCancelTurn={handleCancelTurn}
-          onRetryLastTurn={lastTurn ? () => handleSendTurn(lastTurn) : undefined}
-          onConfirmProposal={handleConfirmProposal}
-          onDiscardProposal={handleDiscardProposal}
-          onDismissReceipt={handleDismissReceipt}
-          onOpenTurnReceipt={(receipt) => setConfirmedReceipt(receipt)}
-          onOpenAddCustomer={() => setAddCustomerModalOpen(true)}
-          onRefreshLedger={refreshData}
-        />
+        <div className="lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start">
+          {/* LEFT PANE: AI Munshi Command Center */}
+          <div
+            className={`lg:col-span-5 lg:sticky lg:top-20 space-y-4 ${
+              mobilePane === "munshi" ? "block" : "hidden lg:block"
+            }`}
+          >
+            <VoiceAssistantPanel
+              lastUserPrompt={lastUserPrompt}
+              agentReply={agentReply}
+              spokenReply={spokenReply}
+              ttsAudioBase64={ttsAudioBase64}
+              ttsMimeType={ttsMimeType}
+              a2aDelegated={a2aDelegated}
+              isLoading={isLoading}
+              error={error}
+              consecutiveFailures={consecutiveFailures}
+              pastTurns={chatHistory.filter((t) => t.turn_id !== activeTurnId)}
+              activeProposal={activeProposal}
+              activeActionCard={activeActionCard}
+              liveStatus={liveStatus}
+              liveSteps={liveSteps}
+              transactionState={transactionState}
+              confirmedReceipt={confirmedReceipt}
+              confirmError={confirmError}
+              onDismissActionCard={() => setActiveActionCard(null)}
+              onSendTurn={handleSendTurn}
+              onCancelTurn={handleCancelTurn}
+              onRetryLastTurn={lastTurn ? () => handleSendTurn(lastTurn) : undefined}
+              onConfirmProposal={handleConfirmProposal}
+              onDiscardProposal={handleDiscardProposal}
+              onDismissReceipt={handleDismissReceipt}
+              onOpenTurnReceipt={(receipt) => setConfirmedReceipt(receipt)}
+              onSelectTurnTrace={(turn) => {
+                if (turn.trace && turn.trace.length > 0) {
+                  setTrace(turn.trace);
+                  setA2aDelegated(Boolean(turn.trace_summary?.a2a_delegated));
+                }
+              }}
+              onOpenAddCustomer={() => setAddCustomerModalOpen(true)}
+              onRefreshLedger={refreshData}
+            />
 
-        {/* Collapsible Agent & A2A Trace Drawer */}
-        <AgentTraceDrawer trace={trace} a2aDelegated={a2aDelegated} />
+            {/* Collapsible Agent & A2A Trace Drawer */}
+            <AgentTraceDrawer trace={trace} a2aDelegated={a2aDelegated} />
+          </div>
+
+          {/* RIGHT PANE: Live Auto-Syncing Shop Ledger */}
+          <div
+            className={`lg:col-span-7 space-y-4 ${
+              mobilePane === "ledger" ? "block" : "hidden lg:block"
+            }`}
+          >
 
         {/* Quick KPI Strip — never show Rs. 0 while fetching or when initial load failed */}
         {initialLoading || (!hasLoadedLedger && !ledgerLoadError) ? (
@@ -525,7 +703,7 @@ export default function KhataHomePage() {
             <button
               type="button"
               onClick={() => setActiveTab("customers")}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
                 activeTab === "customers"
                   ? "bg-[#0F6B4E] text-white"
                   : "text-slate-600 hover:text-slate-900"
@@ -536,15 +714,27 @@ export default function KhataHomePage() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab("transactions")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                activeTab === "transactions"
+                  ? "bg-[#0F6B4E] text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <ListOrdered className="h-3.5 w-3.5" />
+              Roznamcha ({initialLoading && !hasLoadedLedger ? "..." : allTransactions.length})
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab("overdue")}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
                 activeTab === "overdue"
                   ? "bg-[#0F6B4E] text-white"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
               <Clock className="h-3.5 w-3.5" />
-              Overdue Aging ({initialLoading && !overdueData ? "..." : overdueData?.count ?? 0})
+              Overdue ({initialLoading && !overdueData ? "..." : overdueData?.count ?? 0})
             </button>
           </div>
 
@@ -670,17 +860,33 @@ export default function KhataHomePage() {
                     <CustomerCard
                       key={customer.id}
                       customer={customer}
+                      highlighted={highlightedId === customer.id}
                       onAskBalance={(c) => handleSendTurn({ text: `${c.name} ka hisaab batao` })}
                       onSelectCustomer={(c) => setSelectedCustomerId(c.id)}
+                      onMutated={async (id) => {
+                        await refreshData();
+                        if (id) triggerHighlight(id);
+                      }}
                     />
                   ))}
                 </>
               )}
             </div>
           </section>
+        ) : activeTab === "transactions" ? (
+          <RoznamchaTransactionsTab
+            transactions={allTransactions}
+            highlightedId={highlightedId}
+            onMutated={async (id) => {
+              await refreshData();
+              if (id) triggerHighlight(id);
+            }}
+          />
         ) : (
           <OverdueAgingTab overdueData={overdueData} />
         )}
+          </div>
+        </div>
 
         {/* Footer Architecture Badge */}
         <footer className="pt-2 text-center text-[11px] text-slate-400 flex items-center justify-center gap-1.5">

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import json
 import os
 import re
 import time
@@ -26,6 +27,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.cloud import texttospeech
@@ -37,8 +39,13 @@ from backend.db import (
     ProposalExpiredError,
     ProposalNotFoundError,
     claim_proposal_for_confirm,
+    delete_customer as db_delete_customer,
+    delete_expense as db_delete_expense,
+    delete_transaction as db_delete_transaction,
     get_current_shop_id,
     get_customer,
+    get_customer_ledger as db_get_customer_ledger,
+    list_all_transactions,
     list_chat_turns,
     list_customers,
     list_expenses,
@@ -49,6 +56,8 @@ from backend.db import (
     save_proposal,
     set_current_shop_id,
     update_chat_turn_by_proposal,
+    update_customer as db_update_customer,
+    update_transaction as db_update_transaction,
     using_cloud_firestore,
 )
 from backend.firestore_seed import seed_customers
@@ -94,7 +103,7 @@ async def lifespan(_app: FastAPI):
 
 
 _is_cloud_run = bool(os.getenv("K_SERVICE"))
-_active_model = os.getenv("KHATA_MODEL", "gemini-3.8-flash")
+_active_model = os.getenv("KHATA_MODEL", "gemini-2.5-flash")
 
 app = FastAPI(
     title="Khata Agent API",
@@ -127,10 +136,11 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "https://khata-frontend-581266852033.asia-south1.run.app",
+        "https://khata-frontend-m3hkkgykeq-el.a.run.app",
         "http://localhost:3000",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -160,6 +170,19 @@ class CreateCustomerRequest(BaseModel):
     area: str = Field(..., min_length=1, description="Locality / neighborhood.")
     phone: str = Field(default="", description="Optional phone number.")
     credit_limit: float = Field(default=5000.0, gt=0, description="Credit limit in PKR.")
+
+
+class UpdateCustomerRequest(BaseModel):
+    name: str | None = Field(default=None, description="Updated customer name.")
+    area: str | None = Field(default=None, description="Updated area / locality.")
+    phone: str | None = Field(default=None, description="Updated phone number.")
+    credit_limit: float | None = Field(default=None, gt=0, description="Updated credit limit in PKR.")
+
+
+class UpdateTransactionRequest(BaseModel):
+    amount: float | None = Field(default=None, gt=0, description="Corrected amount in PKR.")
+    items: str | None = Field(default=None, description="Corrected item description.")
+    customer_id: str | None = Field(default=None, description="Optional customer ID.")
 
 
 def _decode_data_url_b64(raw_b64: str, default_mime: str) -> tuple[bytes, str]:
@@ -281,7 +304,7 @@ async def health() -> dict[str, Any]:
     a2a_online = False
     a2a_card_name = None
     try:
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{RECOVERY_AGENT_URL}/.well-known/agent-card.json")
             if resp.status_code == 200:
                 a2a_online = True
@@ -329,12 +352,33 @@ def _build_turn_outcome_label(
 
     lower_q = (prompt_text or "").lower()
     rs_match = re.search(r"Rs\.?\s*([\d,]+(?:\.\d+)?)", reply_text)
+    if "aaj ka hisaab" in lower_q or "closing" in lower_q:
+        return f"Aaj ka Hisaab — Rs. {rs_match.group(1)}" if rs_match else "Aaj ka Hisaab (A2A)"
     if rs_match and any(k in lower_q for k in ("balance", "hisaab", "baqaya", "bakaya")):
         return f"Balance poocha — Rs. {rs_match.group(1)}"
     if a2a_delegated:
         return "Aaj ka Hisaab / Recovery (A2A)"
     first_line = re.sub(r"[#*_`]+", "", (reply_text or "").splitlines()[0] if reply_text else "").strip()
     return first_line[:64] or "Jawab diya"
+
+
+def _sanitize_trace_for_storage(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a Firestore/JSON-safe copy of trace steps (recursively stripping thought signatures)."""
+    def _strip(obj: Any) -> Any:
+        if isinstance(obj, list):
+            return [_strip(item) for item in obj]
+        if isinstance(obj, dict):
+            cleaned: dict[str, Any] = {}
+            for k, v in obj.items():
+                if "thought_signature" in str(k).lower():
+                    continue
+                cleaned[str(k)] = _strip(v)
+            return cleaned
+        if isinstance(obj, (str, int, float, bool)) or obj is None:
+            return obj
+        return str(obj)
+
+    return _strip(trace)
 
 
 def _build_trace_summary(
@@ -354,8 +398,21 @@ def _build_trace_summary(
     }
 
 
-@app.post("/api/agent")
-async def run_khata_agent(payload: AgentRequest) -> dict[str, Any]:
+_MUTATING_TOOLS = {
+    "create_customer",
+    "update_customer",
+    "void_last_transaction",
+    "delete_transaction",
+    "update_transaction",
+    "delete_expense",
+    "add_udhaar",
+    "record_payment",
+    "log_expense",
+}
+
+
+def _build_user_message(payload: AgentRequest) -> types.Content:
+    """Validate AgentRequest and build a Gemini Content message with audio/image/text parts."""
     if not payload.text and not payload.audio_base64 and not payload.image_base64:
         raise HTTPException(
             status_code=400,
@@ -418,9 +475,354 @@ async def run_khata_agent(payload: AgentRequest) -> dict[str, Any]:
             )
         )
 
-    user_message = types.Content(role="user", parts=parts)
+    return types.Content(role="user", parts=parts)
+
+
+def _sse_event(event_type: str, data: dict[str, Any]) -> str:
+    """Format a single Server-Sent Event frame."""
+    return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+
+@app.post("/api/agent/stream")
+async def stream_khata_agent(payload: AgentRequest) -> StreamingResponse:
+    """Real-time SSE streaming endpoint for AI Munshi workspace."""
+    user_message = _build_user_message(payload)
+    shop_id = get_current_shop_id()
+    scoped_session_id = f"{shop_id}:{payload.session_id}"
+
+    async def event_generator():
+        shop_tok = set_current_shop_id(shop_id)
+        staging_tokens = begin_proposal_staging(payload.session_id)
+        trace: list[dict[str, Any]] = []
+        final_reply_chunks: list[str] = []
+        seen_reply_keys: set[tuple[str, str, str]] = set()
+        a2a_delegated = False
+        mutated = False
+        step_counter = 0
+        turn_start = time.perf_counter()
+        last_step_time = turn_start
+        tool_starts: dict[str, float] = {}
+        disambiguation_choices: list[dict[str, Any]] | None = None
+        pending_delete_card: dict[str, Any] | None = None
+
+        def _add_trace(entry: dict[str, Any]) -> dict[str, Any]:
+            nonlocal last_step_time
+            now_perf = time.perf_counter()
+            entry["elapsedMs"] = round((now_perf - turn_start) * 1000)
+            entry["durationMs"] = round((now_perf - last_step_time) * 1000)
+            last_step_time = now_perf
+            trace.append(entry)
+            return entry
+
+        try:
+            yield _sse_event("status", {"message": "Samajh raha hoon..."})
+
+            async for event in runner.run_async(
+                user_id=f"{shop_id}:{payload.user_id}",
+                session_id=scoped_session_id,
+                new_message=user_message,
+            ):
+                author = getattr(event, "author", "unknown") or "unknown"
+                ts = now_pkt().isoformat()
+
+                if author == "recovery_agent":
+                    a2a_delegated = True
+
+                for fc in event.get_function_calls():
+                    step_counter += 1
+                    is_transfer = fc.name == "transfer_to_agent"
+                    args_dict = _sanitize_trace_for_storage(dict(fc.args or {}))
+                    tool_starts[fc.name] = time.perf_counter()
+
+                    if is_transfer and (fc.args or {}).get("agent_name") == "recovery_agent":
+                        a2a_delegated = True
+                        yield _sse_event("status", {"message": "A2A → recovery_agent ko bhej raha hoon..."})
+                        yield _sse_event(
+                            "a2a_event",
+                            {
+                                "target": "recovery_agent",
+                                "status": "delegated",
+                                "detail": "Overdue / Recovery / Closing specialist ko bheja",
+                                "step": step_counter,
+                                "timestamp": ts,
+                            },
+                        )
+                    else:
+                        yield _sse_event("status", {"message": "Firestore check ho raha hai..."})
+
+                    _add_trace(
+                        {
+                            "step": step_counter,
+                            "agent": author,
+                            "type": "a2a_delegation" if is_transfer else "tool_call",
+                            "name": fc.name,
+                            "args": args_dict,
+                            "timestamp": ts,
+                        }
+                    )
+                    yield _sse_event(
+                        "tool_call",
+                        {
+                            "step": step_counter,
+                            "agent": author,
+                            "tool": fc.name,
+                            "args": args_dict,
+                            "timestamp": ts,
+                        },
+                    )
+
+                for fr in event.get_function_responses():
+                    step_counter += 1
+                    started_at = tool_starts.pop(fr.name, None)
+                    clean_res = _sanitize_trace_for_storage(fr.response)
+                    entry = _add_trace(
+                        {
+                            "step": step_counter,
+                            "agent": author,
+                            "type": "a2a_response" if fr.name == "transfer_to_agent" else "tool_response",
+                            "name": fr.name,
+                            "result": clean_res,
+                            "timestamp": ts,
+                        }
+                    )
+                    duration_ms = (
+                        round((time.perf_counter() - started_at) * 1000)
+                        if started_at is not None
+                        else entry["durationMs"]
+                    )
+                    yield _sse_event(
+                        "tool_result",
+                        {
+                            "step": step_counter,
+                            "agent": author,
+                            "tool": fr.name,
+                            "result": clean_res,
+                            "duration_ms": duration_ms,
+                            "timestamp": ts,
+                        },
+                    )
+
+                    if isinstance(clean_res, dict):
+                        res_status = clean_res.get("status")
+                        if fr.name in _MUTATING_TOOLS and res_status == "ok":
+                            mutated = True
+                        if fr.name == "delete_customer":
+                            if res_status == "ok":
+                                mutated = True
+                            elif res_status == "confirmation_required":
+                                pending_delete_card = {
+                                    "type": "confirm_delete_customer",
+                                    "customer_id": clean_res.get("customer_id"),
+                                    "customer_name": clean_res.get("customer_name"),
+                                    "area": clean_res.get("area"),
+                                    "balance": clean_res.get("currentBalance", 0),
+                                }
+                        if fr.name == "find_customer" and res_status == "multiple":
+                            matches = clean_res.get("matches") or []
+                            disambiguation_choices = [
+                                {
+                                    "id": m["id"],
+                                    "label": f"{m['name']} ({m.get('area', '')}) — Rs. {int(float(m.get('currentBalance', 0))):,}",
+                                    "name": m["name"],
+                                    "area": m.get("area", ""),
+                                    "balance": float(m.get("currentBalance", 0)),
+                                }
+                                for m in matches[:6]
+                            ]
+
+                actions = getattr(event, "actions", None)
+                transfer_target = getattr(actions, "transfer_to_agent", None) if actions else None
+                if transfer_target:
+                    if transfer_target == "recovery_agent":
+                        a2a_delegated = True
+                    step_counter += 1
+                    _add_trace(
+                        {
+                            "step": step_counter,
+                            "agent": author,
+                            "type": "a2a_delegation",
+                            "name": f"transfer_to_agent:{transfer_target}",
+                            "args": {"target_agent": transfer_target},
+                            "timestamp": ts,
+                        }
+                    )
+                    yield _sse_event(
+                        "a2a_event",
+                        {
+                            "target": transfer_target,
+                            "status": "delegated",
+                            "detail": f"Transferred to {transfer_target}",
+                            "step": step_counter,
+                            "timestamp": ts,
+                        },
+                    )
+
+                event_text = _extract_text_parts(event.content)
+                if event_text and event.is_final_response():
+                    if event_text not in final_reply_chunks:
+                        final_reply_chunks.append(event_text)
+                    step_type = "a2a_reply" if author == "recovery_agent" else "model_reply"
+                    dedupe_key = (step_type, author, event_text.strip())
+                    if dedupe_key not in seen_reply_keys:
+                        seen_reply_keys.add(dedupe_key)
+                        step_counter += 1
+                        _add_trace(
+                            {
+                                "step": step_counter,
+                                "agent": author,
+                                "type": step_type,
+                                "name": author,
+                                "text": event_text,
+                                "timestamp": ts,
+                            }
+                        )
+                        if author == "recovery_agent":
+                            yield _sse_event(
+                                "a2a_event",
+                                {
+                                    "target": "recovery_agent",
+                                    "status": "completed",
+                                    "detail": "Recovery agent se jawab aa gaya",
+                                    "step": step_counter,
+                                    "timestamp": ts,
+                                },
+                            )
+
+            staged_proposal = get_staged_proposal()
+            public_proposal: dict[str, Any] | None = None
+            if staged_proposal is not None:
+                save_proposal(staged_proposal["proposal_id"], staged_proposal)
+                public_proposal = to_public_proposal(staged_proposal)
+                yield _sse_event(
+                    "action_card",
+                    {
+                        "type": "proposal",
+                        "proposal_id": public_proposal["proposal_id"],
+                        "kind": public_proposal["kind"],
+                        "customer_id": public_proposal.get("customer_id"),
+                        "customer_name": public_proposal.get("customer_name"),
+                        "area": public_proposal.get("area"),
+                        "items": public_proposal.get("items", []),
+                        "amount": public_proposal["total"],
+                        "total": public_proposal["total"],
+                        "new_balance": public_proposal.get("new_balance"),
+                        "credit_limit": public_proposal.get("credit_limit"),
+                        "over_limit": bool((public_proposal.get("over_limit_by") or 0) > 0),
+                        "over_limit_by": public_proposal.get("over_limit_by", 0),
+                        "expires_at": public_proposal.get("expires_at"),
+                    },
+                )
+            elif pending_delete_card is not None:
+                yield _sse_event("action_card", pending_delete_card)
+            elif disambiguation_choices:
+                yield _sse_event(
+                    "action_card",
+                    {
+                        "type": "disambiguation",
+                        "choices": disambiguation_choices,
+                    },
+                )
+
+            raw_reply = "\n".join(final_reply_chunks).strip()
+            heard_text, reply_text, spoken_reply = _parse_agent_tags(
+                raw_reply, had_audio=bool(payload.audio_base64)
+            )
+
+            yield _sse_event("status", {"message": "Urdu awaaz ban rahi hai..."})
+            tts_audio_base64: str | None = None
+            try:
+                tts_audio_base64 = await asyncio.to_thread(_synthesize_urdu_tts_sync, spoken_reply)
+            except Exception as tts_exc:
+                print(f"[tts] Cloud TTS synthesis skipped: {tts_exc}")
+
+            prompt_clean = (payload.text or "").strip() or None
+            initial_outcome = "proposed" if public_proposal is not None else "read_only"
+            saved_turn = save_chat_turn(
+                {
+                    "turn_id": f"turn_{uuid.uuid4().hex[:12]}",
+                    "session_id": payload.session_id,
+                    "prompt_text": prompt_clean,
+                    "heard_text": heard_text,
+                    "reply": reply_text,
+                    "spoken_reply": spoken_reply,
+                    "proposal_id": public_proposal["proposal_id"] if public_proposal else None,
+                    "proposal_kind": public_proposal["kind"] if public_proposal else None,
+                    "proposal_total": public_proposal["total"] if public_proposal else None,
+                    "outcome": initial_outcome,
+                    "outcome_label": _build_turn_outcome_label(
+                        initial_outcome,
+                        kind=public_proposal["kind"] if public_proposal else None,
+                        total=public_proposal["total"] if public_proposal else None,
+                        prompt_text=prompt_clean or heard_text,
+                        reply_text=reply_text,
+                        a2a_delegated=a2a_delegated,
+                    ),
+                    "receipt": None,
+                    "trace": _sanitize_trace_for_storage(trace),
+                    "trace_summary": _build_trace_summary(trace, turn_start, a2a_delegated),
+                    "created_at": now_pkt().isoformat(),
+                }
+            )
+
+            yield _sse_event(
+                "final",
+                {
+                    "turn_id": saved_turn["turn_id"],
+                    "session_id": payload.session_id,
+                    "heard_text": heard_text,
+                    "reply": reply_text,
+                    "spoken_reply": spoken_reply,
+                    "tts_audio_base64": tts_audio_base64,
+                    "tts_mime_type": "audio/mpeg",
+                    "a2a_delegated": a2a_delegated,
+                    "mutated": mutated,
+                    "trace": trace,
+                    "proposal": public_proposal,
+                },
+            )
+        except Exception as exc:
+            try:
+                save_chat_turn(
+                    {
+                        "turn_id": f"turn_{uuid.uuid4().hex[:12]}",
+                        "session_id": payload.session_id,
+                        "prompt_text": (payload.text or "").strip() or None,
+                        "heard_text": None,
+                        "reply": f"Agent execution failed: {exc}",
+                        "spoken_reply": "",
+                        "proposal_id": None,
+                        "outcome": "failed",
+                        "outcome_label": _build_turn_outcome_label("failed"),
+                        "receipt": None,
+                        "trace": _sanitize_trace_for_storage(trace),
+                        "trace_summary": _build_trace_summary(trace, turn_start, a2a_delegated),
+                        "created_at": now_pkt().isoformat(),
+                    }
+                )
+            except Exception:
+                pass
+            yield _sse_event("error", {"detail": f"Agent execution failed: {exc}"})
+        finally:
+            end_proposal_staging(staging_tokens)
+            reset_current_shop_id(shop_tok)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/agent")
+async def run_khata_agent(payload: AgentRequest) -> dict[str, Any]:
+    user_message = _build_user_message(payload)
     trace: list[dict[str, Any]] = []
     final_reply_chunks: list[str] = []
+    seen_reply_keys: set[tuple[str, str, str]] = set()
     a2a_delegated = False
     step_counter = 0
     shop_id = get_current_shop_id()
@@ -500,17 +902,21 @@ async def run_khata_agent(payload: AgentRequest) -> dict[str, Any]:
             if event_text and event.is_final_response():
                 if event_text not in final_reply_chunks:
                     final_reply_chunks.append(event_text)
-                step_counter += 1
-                _add_trace(
-                    {
-                        "step": step_counter,
-                        "agent": author,
-                        "type": "a2a_reply" if author == "recovery_agent" else "model_reply",
-                        "name": author,
-                        "text": event_text,
-                        "timestamp": ts,
-                    }
-                )
+                step_type = "a2a_reply" if author == "recovery_agent" else "model_reply"
+                dedupe_key = (step_type, author, event_text.strip())
+                if dedupe_key not in seen_reply_keys:
+                    seen_reply_keys.add(dedupe_key)
+                    step_counter += 1
+                    _add_trace(
+                        {
+                            "step": step_counter,
+                            "agent": author,
+                            "type": step_type,
+                            "name": author,
+                            "text": event_text,
+                            "timestamp": ts,
+                        }
+                    )
         staged_proposal = get_staged_proposal()
     except Exception as exc:
         try:
@@ -526,6 +932,7 @@ async def run_khata_agent(payload: AgentRequest) -> dict[str, Any]:
                     "outcome": "failed",
                     "outcome_label": _build_turn_outcome_label("failed"),
                     "receipt": None,
+                    "trace": _sanitize_trace_for_storage(trace),
                     "trace_summary": _build_trace_summary(trace, turn_start, a2a_delegated),
                     "created_at": now_pkt().isoformat(),
                 }
@@ -575,6 +982,7 @@ async def run_khata_agent(payload: AgentRequest) -> dict[str, Any]:
                 a2a_delegated=a2a_delegated,
             ),
             "receipt": None,
+            "trace": _sanitize_trace_for_storage(trace),
             "trace_summary": _build_trace_summary(trace, turn_start, a2a_delegated),
             "created_at": now_pkt().isoformat(),
         }
@@ -804,6 +1212,89 @@ async def add_customer(payload: CreateCustomerRequest) -> dict[str, Any]:
     if result.get("status") == "error":
         raise HTTPException(status_code=400, detail=result.get("message", "Could not create customer."))
     return result
+
+
+@app.patch("/api/customers/{customer_id}")
+async def patch_customer(customer_id: str, payload: UpdateCustomerRequest) -> dict[str, Any]:
+    try:
+        updated = db_update_customer(
+            customer_id,
+            name=payload.name,
+            area=payload.area,
+            phone=payload.phone,
+            credit_limit=payload.credit_limit,
+        )
+        return {"status": "ok", "customer": updated}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/customers/{customer_id}")
+async def remove_customer(customer_id: str) -> dict[str, Any]:
+    try:
+        res = db_delete_customer(customer_id)
+        return {"status": "ok", **res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/customers/{customer_id}/transactions")
+async def get_customer_transactions(customer_id: str) -> dict[str, Any]:
+    try:
+        ledger = db_get_customer_ledger(customer_id)
+        return {
+            "status": "ok",
+            "customer": ledger,
+            "transactions": ledger.get("transactions", []),
+        }
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/transactions")
+async def get_all_transactions(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+    feed = list_all_transactions(limit=limit)
+    return {
+        "status": "ok",
+        "count": len(feed),
+        "transactions": feed,
+    }
+
+
+@app.patch("/api/transactions/{tx_id}")
+async def patch_transaction(tx_id: str, payload: UpdateTransactionRequest) -> dict[str, Any]:
+    try:
+        res = db_update_transaction(
+            tx_id,
+            amount=payload.amount,
+            items=payload.items,
+            customer_id=payload.customer_id,
+        )
+        return {"status": "ok", **res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/transactions/{tx_id}")
+async def remove_transaction(tx_id: str, customer_id: str | None = Query(default=None)) -> dict[str, Any]:
+    try:
+        res = db_delete_transaction(tx_id, customer_id=customer_id)
+        return {"status": "ok", **res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/expenses/{expense_id}")
+async def remove_expense(expense_id: str) -> dict[str, Any]:
+    try:
+        res = db_delete_expense(expense_id)
+        return {"status": "ok", **res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/overdue")

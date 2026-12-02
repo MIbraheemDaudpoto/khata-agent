@@ -36,10 +36,17 @@ from backend.db import (
     append_payment,
     append_udhaar,
     create_customer as db_create_customer,
+    delete_customer as db_delete_customer,
+    delete_expense as db_delete_expense,
+    delete_transaction as db_delete_transaction,
     find_customers_by_query,
     get_current_shop_id,
+    get_customer_ledger as db_get_customer_ledger,
     now_pkt,
     resolve_customer,
+    update_customer as db_update_customer,
+    update_transaction as db_update_transaction,
+    void_last_transaction as db_void_last_transaction,
 )
 
 load_dotenv()
@@ -453,6 +460,153 @@ def create_customer(
         return {"status": "error", "message": str(exc)}
 
 
+def update_customer(
+    customer_id: str,
+    name: Optional[str] = None,
+    area: Optional[str] = None,
+    phone: Optional[str] = None,
+    credit_limit: Optional[float] = None,
+) -> dict[str, Any]:
+    """Update an existing customer's name, area, phone number, or credit limit in Firestore.
+
+    Args:
+        customer_id: Exact Firestore customer document ID (e.g. 'bilal_latifabad').
+        name: Optional new customer name.
+        area: Optional new area / locality.
+        phone: Optional new Pakistani phone number.
+        credit_limit: Optional new credit limit in PKR (must be > 0).
+    """
+    cust = resolve_customer(customer_id)
+    if cust is None:
+        return {
+            "status": "error",
+            "message": f"Customer '{customer_id}' not found or ambiguous. Call find_customer first.",
+        }
+    try:
+        updated = db_update_customer(
+            cust["id"],
+            name=name,
+            area=area,
+            phone=phone,
+            credit_limit=credit_limit,
+        )
+        return {"status": "ok", "customer": updated}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+def delete_customer(customer_id: str, confirmed: bool = False) -> dict[str, Any]:
+    """Delete a customer from Firestore. Requires explicit confirmation (`confirmed=True`).
+
+    Args:
+        customer_id: Exact Firestore customer document ID.
+        confirmed: Set True ONLY after the shopkeeper explicitly confirms deletion.
+    """
+    cust = resolve_customer(customer_id)
+    if cust is None:
+        return {
+            "status": "error",
+            "message": f"Customer '{customer_id}' not found or ambiguous. Call find_customer first.",
+        }
+    if not confirmed:
+        return {
+            "status": "confirmation_required",
+            "customer_id": cust["id"],
+            "customer_name": cust.get("name", ""),
+            "area": cust.get("area", ""),
+            "currentBalance": float(cust.get("currentBalance", 0)),
+            "message": (
+                f"Confirmation required before deleting '{cust['name']}' "
+                f"(balance Rs. {cust.get('currentBalance', 0)}). Ask the shopkeeper to confirm."
+            ),
+        }
+    try:
+        res = db_delete_customer(cust["id"])
+        return {"status": "ok", **res}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+def get_customer_ledger(customer_id: str) -> dict[str, Any]:
+    """Get a customer's full khata ledger including all historical transactions.
+
+    Args:
+        customer_id: Exact Firestore customer document ID.
+    """
+    try:
+        ledger = db_get_customer_ledger(customer_id)
+        return {"status": "ok", "customer": ledger}
+    except Exception as exc:
+        return {"status": "not_found", "message": str(exc)}
+
+
+def void_last_transaction(customer_id: str) -> dict[str, Any]:
+    """Void (delete) the most recent udhaar or payment transaction for a customer and reverse its balance.
+
+    Args:
+        customer_id: Exact Firestore customer document ID.
+    """
+    cust = resolve_customer(customer_id)
+    if cust is None:
+        return {
+            "status": "error",
+            "message": f"Customer '{customer_id}' not found or ambiguous. Call find_customer first.",
+        }
+    try:
+        res = db_void_last_transaction(cust["id"])
+        return {"status": "ok", **res}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+def delete_transaction(tx_id: str, customer_id: Optional[str] = None) -> dict[str, Any]:
+    """Delete a specific transaction by txId and reverse its effect on customer balance.
+
+    Args:
+        tx_id: Transaction ID (e.g. 'tx_1a2b3c4d').
+        customer_id: Optional customer document ID to narrow lookup.
+    """
+    try:
+        res = db_delete_transaction(tx_id, customer_id=customer_id)
+        return {"status": "ok", **res}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+def update_transaction(
+    tx_id: str,
+    amount: Optional[float] = None,
+    items: Optional[str] = None,
+    customer_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Edit an existing transaction's amount or items (e.g. fixing 5000 to 500) and adjust balance.
+
+    Args:
+        tx_id: Transaction ID (e.g. 'tx_1a2b3c4d').
+        amount: Optional corrected amount in PKR (> 0).
+        items: Optional corrected item description.
+        customer_id: Optional customer document ID.
+    """
+    try:
+        res = db_update_transaction(tx_id, amount=amount, items=items, customer_id=customer_id)
+        return {"status": "ok", **res}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+def delete_expense(expense_id: str) -> dict[str, Any]:
+    """Delete a shop Roznamcha expense entry by expense_id.
+
+    Args:
+        expense_id: Expense document ID (e.g. 'exp_1a2b3c4d').
+    """
+    try:
+        res = db_delete_expense(expense_id)
+        return {"status": "ok", **res}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
 async def _inject_shop_header(request: httpx.Request) -> None:
     request.headers["X-Shop-Id"] = get_current_shop_id()
 
@@ -483,11 +637,17 @@ LANGUAGE & SCRIPT RULE:
   * "hisaab", "kitne baqaya hain", "balance batao" -> check customer balance (`get_balance`)
   * "kharch", "kharcha", "roznamcha", "petrol", "bhara", "bijli", "chai", "dukaan ka kharch" -> stage shop expense proposal (`propose_expense`)
   * "naya customer", "naya gahak", "customer add karo", "khata kholo" -> register a new customer (`find_customer` first to check duplicates, then `create_customer`)
+  * "limit barhao", "number badlo", "customer update karo", "naam/ilaqa theek karo" -> `find_customer` then `update_customer`
+  * "customer hatao", "khata band karo", "delete customer" -> `find_customer` then `delete_customer(customer_id, confirmed=False)` first to ask confirmation; only call `confirmed=True` after the shopkeeper explicitly confirms!
+  * "poora khata dikhao", "history", "statement" -> `get_customer_ledger(customer_id)`
+  * "aakhri entry hatao", "ghalti se likh di", "wapas lo", "void karo" -> `find_customer` then `void_last_transaction(customer_id)` or `delete_transaction(tx_id)`
+  * "5000 ko 500 kar do", "amount theek karo", "entry edit karo" -> `get_customer_ledger(customer_id)` to find the `txId`, then `update_transaction(tx_id, amount=..., items=...)`
+  * "kharch hatao", "expense delete karo" -> `delete_expense(expense_id)`
   * "aaj ka hisaab", "closing", "summary", "overdue", "30 din se zyada", "reminder bhejo/likho" -> delegate to `recovery_agent`
 - **CRITICAL SCRIPT RULE**: Keep `<reply>` strictly in **Roman Urdu or English (Latin script ONLY — NEVER write Arabic/Urdu script in `<reply>`)** so Pakistani phone numbers (`+92301...`) and `Rs.` amounts render cleanly left-to-right (LTR). Keep `<spoken>` in natural **Urdu script (اردو)** for Cloud TTS.
 
 STRICT GROUNDING, PROPOSAL STAGING & ANTI-HALLUCINATION RULES (MANDATORY):
-1. WRITE CONFIRMATION GATE: You MUST NEVER write udhaar, payments, or expenses directly to Firestore (`add_udhaar`, `record_payment`, `log_expense` are NOT available to you). Whenever a write is needed, call `propose_udhaar`, `propose_payment`, or `propose_expense` to stage a proposal, tell the shopkeeper clearly what will be recorded, ask them to tap the **"Theek hai"** button (say "Save karne ke liye Theek hai dabayein" in `<reply>`, and say "محفوظ کرنے کے لیے ٹھیک ہے دبائیں۔" in `<spoken>` — NEVER tell the user to tap "Confirm"), and STOP. Do NOT claim the entry is already saved!
+1. WRITE CONFIRMATION GATE: You MUST NEVER write udhaar, payments, or expenses directly to Firestore (`add_udhaar`, `record_payment`, `log_expense` are NOT available to you). Whenever a write is needed, call `propose_udhaar`, `propose_payment`, or `propose_expense` to stage a proposal, tell the shopkeeper clearly what will be recorded, and ASK for confirmation — e.g. `"Tasdeeq karein, kya main yeh entry likh doon? Save karne ke liye Theek hai dabayein."` in `<reply>`, and `"تصدیق کریں، کیا میں یہ انٹری لکھ دوں؟ محفوظ کرنے کے لیے ٹھیک ہے دبائیں۔"` in `<spoken>` (NEVER say "likh di hai", "save ho gaya", "darj ho gaya", or claim the entry is already saved before confirmation; and NEVER tell the user to tap "Confirm"). Then STOP.
 2. NEVER invent, guess, or extrapolate any customer name, item, amount, date, expense, or transaction not explicitly returned by a tool (`find_customer`, `create_customer`, `get_balance`, `propose_udhaar`, `propose_payment`, `propose_expense`). All amounts must be strictly greater than zero.
 3. AUDIO INPUT RULE: When the user sends an audio recording:
    - First transcribe what the shopkeeper actually said inside `<heard>...</heard>` (in Roman Urdu).
@@ -509,16 +669,16 @@ OUTPUT FORMAT (MANDATORY):
 - If audio was sent, include `<heard>exact transcribed command or empty if unclear</heard>`.
 - Always include:
 <reply>
-Your concise, clean Markdown reply in Roman Urdu or English (Latin script ONLY). When a write proposal is staged, always tell the user "Theek hai dabayein" (never say "Confirm").
+Your concise, clean Markdown reply in Roman Urdu or English (Latin script ONLY). When a write proposal is staged, ask for confirmation ("Tasdeeq karein, kya main yeh entry likh doon? Save karne ke liye Theek hai dabayein") and NEVER say "likh di hai" or "Confirm".
 </reply>
 <spoken>
-A short, natural 1-2 sentence spoken summary in Urdu script (اردو) ONLY — NO '#', '*', '-', markdown symbols, bullet points, or emojis. Write rupee amounts cleanly in Urdu words or digits with روپے (e.g., پانچ سو روپے). When a write proposal is staged, end with "محفوظ کرنے کے لیے ٹھیک ہے دبائیں۔" (never say "کنفرم" or "Confirm").
+A short, natural 1-2 sentence spoken summary in Urdu script (اردو) ONLY — NO '#', '*', '-', markdown symbols, bullet points, or emojis. Write rupee amounts cleanly in Urdu words or digits with روپے (e.g., پانچ سو روپے). When a write proposal is staged, ALWAYS ask for confirmation like "تصدیق کریں، کیا میں یہ انٹری لکھ دوں؟ محفوظ کرنے کے لیے ٹھیک ہے دبائیں۔" — NEVER say "لکھ دی ہے", "درج ہو گئی ہے", or "کنفرم".
 </spoken>
 """
 
 root_agent = Agent(
     name="khata_root_agent",
-    model=os.getenv("KHATA_MODEL", "gemini-3.8-flash"),
+    model=os.getenv("KHATA_MODEL", "gemini-2.5-flash"),
     description=(
         "Main Pakistani kiryana khata assistant staging udhaar, wasooli payments, and "
         "Roznamcha shop expense proposals, handling parcha/bill vision scanning, disambiguation, "
@@ -528,10 +688,17 @@ root_agent = Agent(
     tools=[
         find_customer,
         create_customer,
+        update_customer,
+        delete_customer,
         get_balance,
+        get_customer_ledger,
         propose_udhaar,
         propose_payment,
         propose_expense,
+        void_last_transaction,
+        delete_transaction,
+        update_transaction,
+        delete_expense,
     ],
     sub_agents=[recovery_remote_agent],
 )

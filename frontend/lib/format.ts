@@ -157,6 +157,36 @@ export function computeRunningHistoryRows(
   return rows.reverse();
 }
 
+/**
+ * Compute a customer's ledger balance as of the end of `targetDate` (YYYY-MM-DD in PKT)
+ * by walking their chronological running-balance rows anchored to currentBalance.
+ */
+export function computeCustomerBalanceAtDate(
+  transactions: Transaction[],
+  currentBalance: number,
+  targetDate: string
+): number {
+  const anchored = Math.round(Number(currentBalance || 0) * 100) / 100;
+  if (!targetDate) return anchored;
+
+  const ascRows = [...computeRunningHistoryRows(transactions || [], anchored)].reverse();
+  if (ascRows.length === 0) {
+    return anchored;
+  }
+
+  let lastOnOrBefore: HistoryTransactionRow | null = null;
+  for (const row of ascRows) {
+    const rowDate = row.tx.timestamp
+      ? getPktDateKey(row.tx.timestamp)
+      : (row.tx.date || "").slice(0, 10);
+    if (rowDate && rowDate <= targetDate) {
+      lastOnOrBefore = row;
+    }
+  }
+
+  return lastOnOrBefore ? lastOnOrBefore.newBalance : ascRows[0].oldBalance;
+}
+
 /** Normalize customer phone digits for https://wa.me/<digits>; returns empty string if missing. */
 export function toWhatsAppDigits(phone: string | null | undefined): string {
   const digits = (phone || "").replace(/\D/g, "");

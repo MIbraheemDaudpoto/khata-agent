@@ -172,6 +172,7 @@ export interface ChatTurn {
   outcome: ChatTurnOutcome;
   outcome_label?: string;
   receipt?: ConfirmedReceipt | null;
+  trace?: TraceStep[];
   trace_summary?: ChatTraceSummary;
   created_at: string;
   updated_at?: string;
@@ -186,8 +187,66 @@ export interface AgentResponse {
   tts_audio_base64?: string | null;
   tts_mime_type?: string;
   a2a_delegated: boolean;
+  mutated?: boolean;
   trace: TraceStep[];
   proposal?: Proposal | null;
+}
+
+export interface LiveExecutionStep {
+  id: string;
+  step: number;
+  agent: string;
+  tool: string;
+  args?: Record<string, unknown>;
+  result?: unknown;
+  status: "running" | "done" | "a2a";
+  durationMs?: number;
+  timestamp: string;
+  detail?: string;
+}
+
+export interface DisambiguationChoice {
+  id: string;
+  label: string;
+  name: string;
+  area: string;
+  balance: number;
+}
+
+export type ActionCard =
+  | {
+      type: "disambiguation";
+      choices: DisambiguationChoice[];
+    }
+  | {
+      type: "confirm_delete_customer";
+      customer_id: string;
+      customer_name: string;
+      area?: string;
+      balance: number;
+    }
+  | {
+      type: "proposal";
+      proposal_id: string;
+      kind: "udhaar" | "payment" | "expense";
+      customer_id: string | null;
+      customer_name: string | null;
+      area: string | null;
+      items: ProposalItem[];
+      amount: number;
+      total: number;
+      new_balance: number | null;
+      credit_limit: number | null;
+      over_limit: boolean;
+      over_limit_by: number;
+      expires_at: string;
+    };
+
+export interface LedgerFeedTransaction extends Transaction {
+  customer_id?: string;
+  customer_name?: string;
+  area?: string;
+  category?: string;
 }
 
 export interface HealthResponse {

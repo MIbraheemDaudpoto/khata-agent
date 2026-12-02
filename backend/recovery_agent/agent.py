@@ -235,7 +235,7 @@ A short, natural 1-2 sentence spoken summary in Urdu script (اردو) ONLY — 
 
 root_agent = Agent(
     name="recovery_agent",
-    model=os.getenv("KHATA_MODEL", "gemini-3.8-flash"),
+    model=os.getenv("KHATA_MODEL", "gemini-2.5-flash"),
     description=(
         "Kiryana recovery specialist that lists overdue udhaar accounts by aging bucket, "
         "drafts Roman Urdu/Urdu WhatsApp reminders, and prepares Aaj ka Hisaab daily closing summaries."

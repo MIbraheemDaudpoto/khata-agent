@@ -1,21 +1,42 @@
 "use client";
 
-import React from "react";
-import { AlertTriangle, MapPin, Phone, ShoppingBag } from "lucide-react";
+import React, { useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  Loader2,
+  MapPin,
+  Pencil,
+  Phone,
+  ShoppingBag,
+  Trash2,
+  X,
+} from "lucide-react";
+import { deleteCustomer, updateCustomer } from "@/lib/api";
 import { maskPhone } from "@/lib/format";
 import type { Customer } from "@/lib/types";
 
 interface CustomerCardProps {
   customer: Customer;
+  highlighted?: boolean;
   onAskBalance: (customer: Customer) => void;
   onSelectCustomer?: (customer: Customer) => void;
+  onMutated?: (customerId?: string) => Promise<void> | void;
 }
 
 export default function CustomerCard({
   customer,
+  highlighted = false,
   onAskBalance,
   onSelectCustomer,
+  onMutated,
 }: CustomerCardProps) {
+  const [editing, setEditing] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [phoneInput, setPhoneInput] = useState(customer.phone || "");
+  const [limitInput, setLimitInput] = useState(String(customer.creditLimit || 5000));
+  const [saving, setSaving] = useState(false);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
   const ratio =
     customer.creditLimit > 0
       ? Math.min(100, Math.round((customer.currentBalance / customer.creditLimit) * 100))
@@ -27,17 +48,21 @@ export default function CustomerCard({
     <div
       role={onSelectCustomer ? "button" : undefined}
       tabIndex={onSelectCustomer ? 0 : undefined}
-      onClick={() => onSelectCustomer?.(customer)}
+      onClick={() => {
+        if (!editing && !confirmingDelete) onSelectCustomer?.(customer);
+      }}
       onKeyDown={(e) => {
-        if (!onSelectCustomer) return;
+        if (!onSelectCustomer || editing || confirmingDelete) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onSelectCustomer(customer);
         }
       }}
-      className={`rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs transition hover:border-emerald-700/30 ${
-        onSelectCustomer ? "cursor-pointer active:scale-[0.995]" : ""
-      }`}
+      className={`rounded-2xl border p-4 shadow-2xs transition-all duration-500 ${
+        highlighted
+          ? "border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-400/70"
+          : "border-slate-200/90 bg-white hover:border-emerald-700/30"
+      } ${onSelectCustomer && !editing && !confirmingDelete ? "cursor-pointer active:scale-[0.995]" : ""}`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -120,17 +145,171 @@ export default function CustomerCard({
           <ShoppingBag className="h-3.5 w-3.5 text-slate-400 shrink-0" />
           <span className="truncate">{customer.lastItems || "No recent items"}</span>
         </span>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onAskBalance(customer);
-          }}
-          className="shrink-0 rounded-xl border border-emerald-800/15 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
-        >
-          Hisaab Poochein
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            title="Edit Limit / Phone"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPhoneInput(customer.phone || "");
+              setLimitInput(String(customer.creditLimit || 5000));
+              setErrMsg(null);
+              setConfirmingDelete(false);
+              setEditing((v) => !v);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Delete Customer"
+            onClick={(e) => {
+              e.stopPropagation();
+              setErrMsg(null);
+              setEditing(false);
+              setConfirmingDelete((v) => !v);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onAskBalance(customer);
+            }}
+            className="rounded-xl border border-emerald-800/15 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+          >
+            Hisaab Poochein
+          </button>
+        </div>
       </div>
+
+      {errMsg && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800"
+        >
+          {errMsg}
+        </div>
+      )}
+
+      {editing && (
+        <form
+          onClick={(e) => e.stopPropagation()}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const parsedLimit = Number(limitInput);
+            if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) {
+              setErrMsg("Credit limit 0 se zyada honi chahiye.");
+              return;
+            }
+            setSaving(true);
+            setErrMsg(null);
+            try {
+              await updateCustomer(customer.id, {
+                phone: phoneInput.trim(),
+                credit_limit: parsedLimit,
+              });
+              setEditing(false);
+              await onMutated?.(customer.id);
+            } catch (err) {
+              setErrMsg(err instanceof Error ? err.message : "Update failed");
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-2"
+        >
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                Credit Limit (Rs.)
+              </label>
+              <input
+                type="number"
+                min={1}
+                step="any"
+                value={limitInput}
+                onChange={(e) => setLimitInput(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 focus:border-[#0F6B4E] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                Phone
+              </label>
+              <input
+                type="tel"
+                value={phoneInput}
+                onChange={(e) => setPhoneInput(e.target.value)}
+                placeholder="+923001234567"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 focus:border-[#0F6B4E] focus:outline-none"
+              />
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              <X className="h-3 w-3" /> Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#0F6B4E] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#0B553D] disabled:opacity-50"
+            >
+              {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+              Save
+            </button>
+          </div>
+        </form>
+      )}
+
+      {confirmingDelete && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs"
+        >
+          <span className="font-semibold text-rose-900">
+            &ldquo;{customer.name}&rdquo; ko hataein?
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(false)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                setErrMsg(null);
+                try {
+                  await deleteCustomer(customer.id);
+                  setConfirmingDelete(false);
+                  await onMutated?.();
+                } catch (err) {
+                  setErrMsg(err instanceof Error ? err.message : "Delete failed");
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {saving && <Loader2 className="h-3 w-3 animate-spin" />}
+              Confirm Delete
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

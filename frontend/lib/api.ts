@@ -1,4 +1,5 @@
 import type {
+  ActionCard,
   AgentResponse,
   ChatTurn,
   ClosingSummaryResponse,
@@ -6,7 +7,9 @@ import type {
   Customer,
   Expense,
   HealthResponse,
+  LedgerFeedTransaction,
   OverdueResponse,
+  Transaction,
   TransactionState,
 } from "./types";
 
@@ -224,4 +227,255 @@ export function fetchChatHistory(limit = 50): Promise<{
   turns: ChatTurn[];
 }> {
   return requestJson(`/api/chat-history?limit=${limit}`);
+}
+
+export function updateCustomer(
+  customerId: string,
+  payload: {
+    name?: string;
+    area?: string;
+    phone?: string;
+    credit_limit?: number;
+  }
+): Promise<{ status: string; customer: Customer }> {
+  return requestJson(`/api/customers/${encodeURIComponent(customerId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteCustomer(
+  customerId: string
+): Promise<{ status: string; deleted: boolean; customer_id: string }> {
+  return requestJson(`/api/customers/${encodeURIComponent(customerId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function fetchCustomerTransactions(customerId: string): Promise<{
+  status: string;
+  customer: Customer;
+  transactions: Transaction[];
+}> {
+  return requestJson(`/api/customers/${encodeURIComponent(customerId)}/transactions`);
+}
+
+export function fetchAllTransactions(limit = 100): Promise<{
+  status: string;
+  count: number;
+  transactions: LedgerFeedTransaction[];
+}> {
+  return requestJson(`/api/transactions?limit=${limit}`);
+}
+
+export function updateTransaction(
+  txId: string,
+  payload: { amount?: number; items?: string; customer_id?: string }
+): Promise<{ status: string; updated: boolean; txId: string; currentBalance: number }> {
+  return requestJson(`/api/transactions/${encodeURIComponent(txId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteTransaction(
+  txId: string,
+  customerId?: string
+): Promise<{ status: string; deleted: boolean; txId: string; currentBalance: number }> {
+  const qs = customerId ? `?customer_id=${encodeURIComponent(customerId)}` : "";
+  return requestJson(`/api/transactions/${encodeURIComponent(txId)}${qs}`, {
+    method: "DELETE",
+  });
+}
+
+export function deleteExpense(
+  expenseId: string
+): Promise<{ status: string; deleted: boolean; expense_id: string }> {
+  return requestJson(`/api/expenses/${encodeURIComponent(expenseId)}`, {
+    method: "DELETE",
+  });
+}
+
+export interface StreamAgentCallbacks {
+  onStatus?: (message: string) => void;
+  onToolCall?: (ev: {
+    step: number;
+    agent: string;
+    tool: string;
+    args?: Record<string, unknown>;
+    timestamp: string;
+  }) => void;
+  onToolResult?: (ev: {
+    step: number;
+    agent: string;
+    tool: string;
+    result?: unknown;
+    duration_ms?: number;
+    timestamp: string;
+  }) => void;
+  onA2aEvent?: (ev: {
+    target: string;
+    status: string;
+    detail?: string;
+    step?: number;
+    timestamp?: string;
+  }) => void;
+  onActionCard?: (card: ActionCard) => void;
+}
+
+export async function streamAgent(
+  payload: {
+    text?: string;
+    audio_base64?: string;
+    audio_mime_type?: string;
+    image_base64?: string;
+    image_mime_type?: string;
+    session_id: string;
+  },
+  callbacks: StreamAgentCallbacks,
+  externalSignal?: AbortSignal
+): Promise<AgentResponse> {
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException("Cancelled by user", "AbortError");
+    }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timeoutId = setTimeout(() => controller.abort(), AGENT_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(`${API_BASE}/api/agent/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Shop-Id": getShopId(),
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (res.status === 404 || res.status === 405) {
+      clearTimeout(timeoutId);
+      return await sendToAgent(payload, externalSignal);
+    }
+
+    if (!res.ok) {
+      let detail = `Request failed (${res.status})`;
+      try {
+        const body = await res.json();
+        if (body?.detail) detail = body.detail;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(detail, res.status);
+    }
+
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("text/event-stream") || !res.body) {
+      return (await res.json()) as AgentResponse;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let finalResponse: AgentResponse | null = null;
+
+    const processFrame = (frame: string) => {
+      const lines = frame.split(/\r?\n/);
+      let eventType = "message";
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith("event:")) {
+          eventType = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join("\n");
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawData) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (eventType === "status" && typeof parsed.message === "string") {
+        callbacks.onStatus?.(parsed.message);
+      } else if (eventType === "tool_call") {
+        callbacks.onToolCall?.(
+          parsed as {
+            step: number;
+            agent: string;
+            tool: string;
+            args?: Record<string, unknown>;
+            timestamp: string;
+          }
+        );
+      } else if (eventType === "tool_result") {
+        callbacks.onToolResult?.(
+          parsed as {
+            step: number;
+            agent: string;
+            tool: string;
+            result?: unknown;
+            duration_ms?: number;
+            timestamp: string;
+          }
+        );
+      } else if (eventType === "a2a_event") {
+        callbacks.onA2aEvent?.(
+          parsed as {
+            target: string;
+            status: string;
+            detail?: string;
+            step?: number;
+            timestamp?: string;
+          }
+        );
+      } else if (eventType === "action_card") {
+        callbacks.onActionCard?.(parsed as unknown as ActionCard);
+      } else if (eventType === "error") {
+        throw new Error(String(parsed.detail || "Agent streaming error"));
+      } else if (eventType === "final") {
+        finalResponse = parsed as unknown as AgentResponse;
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        if (frame.trim()) {
+          processFrame(frame);
+        }
+      }
+    }
+    if (buffer.trim()) {
+      processFrame(buffer);
+    }
+
+    if (!finalResponse) {
+      throw new Error("Stream ended without final agent response.");
+    }
+    return finalResponse;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      throw new Error(
+        "Jawab aane mein zyada waqt lag gaya (50s timeout). Meherbani karke dobara koshish karein."
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
+  }
 }

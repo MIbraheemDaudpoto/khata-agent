@@ -581,6 +581,317 @@ def create_customer(
         return save_customer(candidate_id, customer_doc)
 
 
+def update_customer(
+    customer_id: str,
+    *,
+    name: str | None = None,
+    area: str | None = None,
+    phone: str | None = None,
+    credit_limit: float | None = None,
+) -> dict[str, Any]:
+    """Update editable fields (name, area, phone, creditLimit) for an existing customer."""
+    with _lock:
+        cust = resolve_customer(customer_id)
+        if cust is None:
+            raise KeyError(f"Customer '{customer_id}' not found.")
+        cid = cust["id"]
+        updates: dict[str, Any] = {}
+        if name is not None and name.strip():
+            cust["name"] = name.strip()
+            updates["name"] = cust["name"]
+        if area is not None and area.strip():
+            cust["area"] = area.strip()
+            updates["area"] = cust["area"]
+        if phone is not None:
+            cust["phone"] = phone.strip()
+            updates["phone"] = cust["phone"]
+        if credit_limit is not None:
+            limit_val = round(float(credit_limit), 2)
+            if limit_val <= 0:
+                raise ValueError("Credit limit must be greater than zero.")
+            cust["creditLimit"] = limit_val
+            updates["creditLimit"] = limit_val
+
+        if not updates:
+            return cust
+
+        client = _init_firestore_client()
+        if client is not None:
+            _customers_collection(client).document(cid).update(updates)
+            return cust
+        return save_customer(cid, cust)
+
+
+def delete_customer(customer_id: str) -> dict[str, Any]:
+    """Delete a customer and their transactions from Firestore or local store."""
+    with _lock:
+        cust = resolve_customer(customer_id)
+        if cust is None:
+            raise KeyError(f"Customer '{customer_id}' not found.")
+        cid = cust["id"]
+        shop_id = get_current_shop_id()
+        client = _init_firestore_client()
+        if client is not None:
+            doc_ref = _customers_collection(client, shop_id).document(cid)
+            for tx_doc in doc_ref.collection("transactions").stream():
+                tx_doc.reference.delete()
+            doc_ref.delete()
+        else:
+            store = _read_local_store()
+            store["shops"][shop_id]["customers"].pop(cid, None)
+            _write_local_store(store)
+        return {
+            "deleted": True,
+            "customer_id": cid,
+            "customer_name": cust.get("name", ""),
+            "area": cust.get("area", ""),
+        }
+
+
+def get_customer_ledger(customer_id: str) -> dict[str, Any]:
+    """Return full customer record with complete transaction history."""
+    cust = resolve_customer(customer_id)
+    if cust is None:
+        raise KeyError(f"Customer '{customer_id}' not found.")
+    cid = cust["id"]
+    txs_by_id: dict[str, dict[str, Any]] = {}
+    for tx in cust.get("transactions") or []:
+        if isinstance(tx, dict) and tx.get("txId"):
+            txs_by_id[str(tx["txId"])] = dict(tx)
+
+    client = _init_firestore_client()
+    if client is not None:
+        sub_docs = _customers_collection(client).document(cid).collection("transactions").stream()
+        for doc in sub_docs:
+            data = doc.to_dict() or {}
+            data.setdefault("txId", doc.id)
+            txs_by_id[str(data["txId"])] = data
+
+    ordered_txs = sorted(
+        txs_by_id.values(),
+        key=lambda t: str(t.get("timestamp") or t.get("date") or ""),
+    )
+    out = dict(cust)
+    out["transactions"] = ordered_txs
+    return out
+
+
+def _find_customer_with_tx(
+    tx_id: str, customer_id: str | None = None
+) -> tuple[dict[str, Any], int, dict[str, Any]]:
+    """Locate (customer_doc, tx_index, tx_dict) for a transaction ID."""
+    clean_tx = (tx_id or "").strip()
+    if not clean_tx:
+        raise KeyError("tx_id is required.")
+
+    candidates: list[dict[str, Any]] = []
+    if customer_id:
+        cust = resolve_customer(customer_id)
+        if cust is not None:
+            candidates = [cust]
+    if not candidates:
+        candidates = list_customers()
+
+    for cust in candidates:
+        txs = list(cust.get("transactions") or [])
+        for idx, tx in enumerate(txs):
+            if str(tx.get("txId") or "") == clean_tx:
+                return cust, idx, dict(tx)
+    raise KeyError(f"Transaction '{clean_tx}' not found.")
+
+
+def delete_transaction(tx_id: str, customer_id: str | None = None) -> dict[str, Any]:
+    """Delete/void a transaction and reverse its effect on the customer's balance."""
+    with _lock:
+        cust, idx, tx = _find_customer_with_tx(tx_id, customer_id=customer_id)
+        cid = cust["id"]
+        old_balance = round(float(cust.get("currentBalance", 0)), 2)
+        amt = round(float(tx.get("amount", 0)), 2)
+        tx_type = str(tx.get("type") or "").lower()
+
+        if tx_type == "udhaar":
+            new_balance = round(max(0.0, old_balance - amt), 2)
+        elif tx_type == "payment":
+            new_balance = round(old_balance + amt, 2)
+        else:
+            new_balance = old_balance
+
+        txs = list(cust.get("transactions") or [])
+        txs.pop(idx)
+        cust["transactions"] = txs[-30:]
+        cust["currentBalance"] = new_balance
+        if txs:
+            last_tx = txs[-1]
+            cust["lastTransactionDate"] = last_tx.get("timestamp", cust.get("lastTransactionDate", ""))
+            cust["lastItems"] = last_tx.get("items", cust.get("lastItems", ""))
+        else:
+            cust["lastItems"] = "Khata clear"
+
+        client = _init_firestore_client()
+        if client is not None:
+            doc_ref = _customers_collection(client).document(cid)
+            batch = client.batch()
+            batch.update(
+                doc_ref,
+                {
+                    "currentBalance": new_balance,
+                    "lastTransactionDate": cust["lastTransactionDate"],
+                    "lastItems": cust["lastItems"],
+                    "transactions": cust["transactions"],
+                },
+            )
+            batch.delete(doc_ref.collection("transactions").document(tx["txId"]))
+            batch.commit()
+        else:
+            save_customer(cid, cust)
+
+        return {
+            "deleted": True,
+            "txId": tx["txId"],
+            "customer_id": cid,
+            "customer_name": cust.get("name", ""),
+            "previousBalance": old_balance,
+            "currentBalance": new_balance,
+            "deletedTransaction": tx,
+        }
+
+
+def void_last_transaction(customer_id: str) -> dict[str, Any]:
+    """Void (delete) the most recent transaction for a customer and reverse its balance."""
+    cust = resolve_customer(customer_id)
+    if cust is None:
+        raise KeyError(f"Customer '{customer_id}' not found.")
+    txs = list(cust.get("transactions") or [])
+    if not txs:
+        raise ValueError(f"Customer '{cust.get('name', customer_id)}' has no transactions to void.")
+    last_tx = txs[-1]
+    return delete_transaction(str(last_tx["txId"]), customer_id=cust["id"])
+
+
+def update_transaction(
+    tx_id: str,
+    *,
+    amount: float | None = None,
+    items: str | None = None,
+    customer_id: str | None = None,
+) -> dict[str, Any]:
+    """Edit an existing transaction's amount and/or items and adjust customer balance."""
+    with _lock:
+        cust, idx, tx = _find_customer_with_tx(tx_id, customer_id=customer_id)
+        cid = cust["id"]
+        old_balance = round(float(cust.get("currentBalance", 0)), 2)
+        old_amt = round(float(tx.get("amount", 0)), 2)
+        tx_type = str(tx.get("type") or "").lower()
+
+        new_amt = round(float(amount), 2) if amount is not None else old_amt
+        if new_amt <= 0:
+            raise ValueError("Transaction amount must be greater than zero.")
+
+        delta = round(new_amt - old_amt, 2)
+        if tx_type == "udhaar":
+            new_balance = round(max(0.0, old_balance + delta), 2)
+        elif tx_type == "payment":
+            new_balance = round(max(0.0, old_balance - delta), 2)
+        else:
+            new_balance = old_balance
+
+        tx["amount"] = new_amt
+        if items is not None and items.strip():
+            tx["items"] = items.strip()
+
+        txs = list(cust.get("transactions") or [])
+        txs[idx] = tx
+        cust["transactions"] = txs[-30:]
+        cust["currentBalance"] = new_balance
+        if idx == len(txs) - 1 and items is not None and items.strip():
+            cust["lastItems"] = tx["items"]
+
+        client = _init_firestore_client()
+        if client is not None:
+            doc_ref = _customers_collection(client).document(cid)
+            batch = client.batch()
+            batch.update(
+                doc_ref,
+                {
+                    "currentBalance": new_balance,
+                    "lastItems": cust.get("lastItems", ""),
+                    "transactions": cust["transactions"],
+                },
+            )
+            batch.set(doc_ref.collection("transactions").document(tx["txId"]), tx)
+            batch.commit()
+        else:
+            save_customer(cid, cust)
+
+        return {
+            "updated": True,
+            "txId": tx["txId"],
+            "customer_id": cid,
+            "customer_name": cust.get("name", ""),
+            "previousBalance": old_balance,
+            "currentBalance": new_balance,
+            "transaction": tx,
+        }
+
+
+def delete_expense(expense_id: str) -> dict[str, Any]:
+    """Delete a shop expense from Firestore or local store."""
+    clean_id = (expense_id or "").strip()
+    if not clean_id:
+        raise KeyError("expense_id is required.")
+    shop_id = get_current_shop_id()
+    with _lock:
+        client = _init_firestore_client()
+        if client is not None:
+            doc_ref = _expenses_collection(client, shop_id).document(clean_id)
+            snap = doc_ref.get()
+            if not snap.exists:
+                raise KeyError(f"Expense '{clean_id}' not found.")
+            doc_ref.delete()
+        else:
+            store = _read_local_store()
+            removed = store["shops"][shop_id]["expenses"].pop(clean_id, None)
+            if removed is None:
+                raise KeyError(f"Expense '{clean_id}' not found.")
+            _write_local_store(store)
+        return {"deleted": True, "expense_id": clean_id}
+
+
+def list_all_transactions(limit: int = 100) -> list[dict[str, Any]]:
+    """Return a unified chronological feed (newest first) of all customer transactions and shop expenses."""
+    feed: list[dict[str, Any]] = []
+    for cust in list_customers():
+        cid = cust["id"]
+        cname = cust.get("name", "")
+        carea = cust.get("area", "")
+        for tx in cust.get("transactions") or []:
+            row = dict(tx)
+            row["customer_id"] = cid
+            row["customer_name"] = cname
+            row["area"] = carea
+            feed.append(row)
+
+    for exp in list_expenses():
+        feed.append(
+            {
+                "txId": exp["id"],
+                "type": "expense",
+                "items": exp.get("note") or exp.get("category") or "Shop Expense",
+                "category": exp.get("category", "General"),
+                "amount": float(exp.get("amount", 0)),
+                "method": exp.get("paymentMethod", "Cash"),
+                "date": exp.get("date", ""),
+                "timestamp": exp.get("createdAt", ""),
+                "customer_id": None,
+                "customer_name": "Roznamcha (Shop)",
+                "area": exp.get("category", "Expense"),
+            }
+        )
+
+    feed.sort(key=lambda r: str(r.get("timestamp") or r.get("date") or ""), reverse=True)
+    return feed[: max(1, min(500, int(limit or 100)))]
+
+
 class ProposalNotFoundError(LookupError):
     """Raised when a proposal_id does not exist or belongs to another session."""
 

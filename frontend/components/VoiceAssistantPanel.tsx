@@ -31,8 +31,10 @@ import {
   toWhatsAppDigits,
 } from "@/lib/format";
 import type {
+  ActionCard,
   ChatTurn,
   ConfirmedReceipt,
+  LiveExecutionStep,
   Proposal,
   TransactionState,
 } from "@/lib/types";
@@ -67,9 +69,13 @@ interface VoiceAssistantPanelProps {
   consecutiveFailures: number;
   pastTurns: ChatTurn[];
   activeProposal: Proposal | null;
+  activeActionCard?: ActionCard | null;
+  liveStatus?: string | null;
+  liveSteps?: LiveExecutionStep[];
   transactionState: TransactionState | null;
   confirmedReceipt: ConfirmedReceipt | null;
   confirmError: string | null;
+  onDismissActionCard?: () => void;
   onSendTurn: (input: AgentTurnInput) => Promise<void>;
   onCancelTurn?: () => void;
   onRetryLastTurn?: () => Promise<void>;
@@ -77,6 +83,7 @@ interface VoiceAssistantPanelProps {
   onDiscardProposal: () => void;
   onDismissReceipt?: () => void;
   onOpenTurnReceipt?: (receipt: ConfirmedReceipt) => void;
+  onSelectTurnTrace?: (turn: ChatTurn) => void;
   onOpenAddCustomer?: () => void;
   onRefreshLedger?: () => void;
 }
@@ -192,9 +199,13 @@ export default function VoiceAssistantPanel({
   consecutiveFailures,
   pastTurns,
   activeProposal,
+  activeActionCard,
+  liveStatus,
+  liveSteps = [],
   transactionState,
   confirmedReceipt,
   confirmError,
+  onDismissActionCard,
   onSendTurn,
   onCancelTurn,
   onRetryLastTurn,
@@ -202,6 +213,7 @@ export default function VoiceAssistantPanel({
   onDiscardProposal,
   onDismissReceipt,
   onOpenTurnReceipt,
+  onSelectTurnTrace,
   onOpenAddCustomer,
   onRefreshLedger,
 }: VoiceAssistantPanelProps) {
@@ -870,11 +882,13 @@ export default function VoiceAssistantPanel({
                         >
                           <button
                             type="button"
-                            onClick={() =>
-                              setExpandedTurnId((cur) =>
-                                cur === turn.turn_id ? null : turn.turn_id
-                              )
-                            }
+                            onClick={() => {
+                              const willExpand = expandedTurnId !== turn.turn_id;
+                              setExpandedTurnId(willExpand ? turn.turn_id : null);
+                              if (willExpand && onSelectTurnTrace && turn.trace && turn.trace.length > 0) {
+                                onSelectTurnTrace(turn);
+                              }
+                            }}
                             className="flex w-full items-start justify-between gap-2 px-3 py-2 text-left hover:bg-slate-50/80 transition"
                           >
                             <div className="min-w-0 flex-1 space-y-1">
@@ -971,24 +985,90 @@ export default function VoiceAssistantPanel({
             </div>
           )}
 
-          {isLoading && (
+          {(isLoading || liveSteps.length > 0) && (
             <div
               data-testid="agent-staged-progress"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-700"
+              className="rounded-xl border border-emerald-200/90 bg-white px-3 py-2.5 text-xs text-slate-700 space-y-2"
             >
-              <div className="flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0F6B4E]" />
-                <span className="font-medium">{stagedAgentLabel}</span>
-              </div>
-              {onCancelTurn && (
-                <button
-                  type="button"
-                  onClick={onCancelTurn}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+              {isLoading && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0F6B4E]" />
+                    <span className="font-semibold text-slate-800">
+                      {liveStatus || stagedAgentLabel}
+                    </span>
+                  </div>
+                  {onCancelTurn && (
+                    <button
+                      type="button"
+                      onClick={onCancelTurn}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      <X className="h-3 w-3 text-rose-600" />
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {liveSteps.length > 0 && (
+                <div
+                  data-testid="live-execution-timeline"
+                  className="space-y-1.5 border-t border-slate-100 pt-2"
                 >
-                  <X className="h-3 w-3 text-rose-600" />
-                  Cancel
-                </button>
+                  {liveSteps.map((step) => {
+                    const isRunning = step.status === "running";
+                    const isA2a = step.status === "a2a";
+                    const argsSummary = step.args
+                      ? Object.entries(step.args)
+                          .slice(0, 3)
+                          .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+                          .join(", ")
+                      : "";
+
+                    return (
+                      <div
+                        key={step.id}
+                        className="flex items-start justify-between gap-2 text-[11px]"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          {isRunning ? (
+                            <Loader2 className="h-3.5 w-3.5 mt-0.5 shrink-0 animate-spin text-[#0F6B4E]" />
+                          ) : isA2a ? (
+                            <Waypoints className="h-3.5 w-3.5 mt-0.5 shrink-0 text-indigo-600" />
+                          ) : (
+                            <span className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                              <Check className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-slate-800">
+                                {step.tool}
+                              </span>
+                              {isA2a && (
+                                <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-800">
+                                  A2A
+                                </span>
+                              )}
+                            </div>
+                            {(step.detail || argsSummary) && (
+                              <div className="text-[10px] text-slate-500 truncate max-w-[260px] sm:max-w-[360px]">
+                                {step.detail || argsSummary}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {typeof step.durationMs === "number" && !isRunning && (
+                          <span className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums">
+                            {step.durationMs}ms
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
@@ -1096,6 +1176,89 @@ export default function VoiceAssistantPanel({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Interactive Inline Action Cards (Disambiguation / Delete Confirmation) */}
+      {activeActionCard && activeActionCard.type === "disambiguation" && !isLoading && (
+        <div
+          dir="ltr"
+          data-testid="disambiguation-action-card"
+          className="rounded-2xl border-2 border-amber-400/50 bg-amber-50/60 p-3.5 shadow-xs space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-amber-950">
+              Kaunse customer ka khata? Tap karein:
+            </span>
+            {onDismissActionCard && (
+              <button
+                type="button"
+                onClick={onDismissActionCard}
+                className="rounded-full p-1 text-amber-800/70 hover:bg-amber-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeActionCard.choices.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                onClick={() => {
+                  onDismissActionCard?.();
+                  onSendTurn({ text: `${choice.name} (${choice.area}, id: ${choice.id})` });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 shadow-2xs transition hover:border-[#0F6B4E] hover:bg-emerald-50 active:scale-95"
+              >
+                <span>{choice.name}</span>
+                {choice.area && <span className="text-slate-500 font-medium">{choice.area}</span>}
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900 tabular-nums">
+                  Rs. {formatPkr(choice.balance)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {activeActionCard && activeActionCard.type === "confirm_delete_customer" && !isLoading && (
+        <div
+          dir="ltr"
+          data-testid="delete-confirm-action-card"
+          className="rounded-2xl border-2 border-rose-300 bg-rose-50/70 p-3.5 shadow-xs space-y-2.5"
+        >
+          <div className="text-xs font-extrabold text-rose-950">
+            Customer Delete Confirmation: {activeActionCard.customer_name}
+            {activeActionCard.area ? ` (${activeActionCard.area})` : ""}
+          </div>
+          <p className="text-xs text-rose-900 tabular-nums">
+            Mojooda Baqaya: <strong>Rs. {formatPkr(activeActionCard.balance)}</strong>. Kya aap waqai is customer ko khata se delete karna chahte hain?
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const card = activeActionCard;
+                onDismissActionCard?.();
+                onSendTurn({
+                  text: `Haan, ${card.customer_name} (id: ${card.customer_id}) ko delete kar do, confirmed=true`,
+                });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 active:scale-95"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Confirm &amp; Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => onDismissActionCard?.()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              <X className="h-3.5 w-3.5" />
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 
