@@ -149,7 +149,7 @@ function CustomerHistoryModalContent({
       data-testid="customer-history-modal"
       className="fixed inset-0 z-50 flex items-end sm:items-stretch justify-center bg-slate-950/50 p-0 backdrop-blur-xs"
     >
-      <div className="flex w-full sm:h-full sm:w-full flex-col rounded-t-3xl sm:rounded-none bg-[#F5F7F4] sm:bg-white shadow-2xl border-t sm:border-0 border-slate-200 max-h-[92vh] sm:max-h-none overflow-hidden">
+      <div className="flex w-full sm:h-full sm:w-full flex-col rounded-t-3xl sm:rounded-none bg-[#FDF6E9] sm:bg-[#FFFEF8] shadow-2xl border-t sm:border-0 border-[#E8DCC3] max-h-[92vh] sm:max-h-none overflow-hidden">
         {/* Sticky Header */}
         <div className="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 sm:px-6 py-3.5">
           <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
@@ -193,7 +193,7 @@ function CustomerHistoryModalContent({
         </div>
 
         {/* Summary Banner + Mode Tabs */}
-        <div className="border-b border-slate-200/80 bg-[#F9FAF7] px-4 sm:px-6 py-3">
+        <div className="border-b border-[#E8DCC3] bg-[#FFFEF8] px-4 sm:px-6 py-3">
           <div className="mx-auto max-w-2xl space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>

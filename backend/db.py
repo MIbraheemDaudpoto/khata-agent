@@ -223,6 +223,26 @@ def ensure_shop_seeded(shop_id: str | None = None) -> None:
             reset_current_shop_id(tok)
 
 
+def check_shop_exists(shop_id: str) -> dict[str, Any]:
+    """Read-only check whether a shop has existing customer records (never creates or seeds)."""
+    raw = (shop_id or "").strip()
+    if not raw or not re.fullmatch(r"[a-zA-Z0-9_-]{3,64}", raw):
+        return {"exists": False, "customer_count": 0}
+    sid = sanitize_shop_id(raw)
+    client = _init_firestore_client()
+    if client is not None:
+        docs = list(_customers_collection(client, sid).stream())
+        return {"exists": len(docs) > 0, "customer_count": len(docs)}
+
+    if not LOCAL_STORE_PATH.exists():
+        return {"exists": False, "customer_count": 0}
+    with _lock:
+        with LOCAL_STORE_PATH.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        customers = data.get("shops", {}).get(sid, {}).get("customers", {})
+        return {"exists": len(customers) > 0, "customer_count": len(customers)}
+
+
 def list_customers() -> list[dict[str, Any]]:
     """Return all customer documents under `shops/{shop_id}/customers`."""
     shop_id = get_current_shop_id()

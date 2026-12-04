@@ -12,6 +12,7 @@ import type { TraceStep } from "@/lib/types";
 interface AgentTraceDrawerProps {
   trace: TraceStep[];
   a2aDelegated: boolean;
+  turnId?: string | null;
 }
 
 function formatStepTime(iso: string): string {
@@ -29,7 +30,11 @@ function formatStepTime(iso: string): string {
 
 function buildOneLineTrail(trace: TraceStep[]): string {
   const labels: string[] = [];
+  let totalMs = 0;
   for (const step of trace) {
+    if (typeof step.durationMs === "number") {
+      totalMs += step.durationMs;
+    }
     const label =
       step.type === "model_reply" || step.type === "a2a_reply"
         ? step.agent
@@ -39,15 +44,25 @@ function buildOneLineTrail(trace: TraceStep[]): string {
       labels.push(label);
     }
   }
-  return labels.join(" → ");
+  const trail = labels.join(" → ");
+  if (!trail) return "";
+  return totalMs > 0 ? `${trail} (${(totalMs / 1000).toFixed(1)}s)` : trail;
 }
 
 export default function AgentTraceDrawer({
   trace,
   a2aDelegated,
+  turnId,
 }: AgentTraceDrawerProps) {
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen !== null ? userOpen : trace.length > 0;
+  const [userOpenState, setUserOpenState] = useState<{
+    turnKey: string;
+    open: boolean;
+  } | null>(null);
+  const currentTurnKey = turnId || `len-${trace.length}`;
+  const open =
+    userOpenState && userOpenState.turnKey === currentTurnKey
+      ? userOpenState.open
+      : trace.length > 0;
   const oneLineTrail = useMemo(() => buildOneLineTrail(trace), [trace]);
 
   return (
@@ -56,22 +71,30 @@ export default function AgentTraceDrawer({
       data-open={open ? "true" : "false"}
       className="rounded-2xl border border-slate-200 bg-slate-900 text-slate-100 shadow-sm overflow-hidden"
     >
-      <button
-        type="button"
-        onClick={() => setUserOpen(!open)}
-        className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-slate-800/80"
-      >
+      <div className="flex w-full items-center justify-between gap-2 px-4 py-3">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Terminal className="h-4 w-4 text-emerald-400 shrink-0" />
             <span className="text-xs sm:text-sm font-semibold tracking-tight">
               Agent &amp; A2A Trace
             </span>
-            <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-mono tabular-nums text-slate-300">
-              {trace.length} steps
-            </span>
+            {trace.length > 0 ? (
+              <span
+                data-testid="trace-step-count"
+                className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-mono tabular-nums text-slate-300"
+              >
+                {trace.length} {trace.length === 1 ? "step" : "steps"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-mono text-slate-400">
+                No steps yet
+              </span>
+            )}
             {a2aDelegated && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+              <span
+                data-testid="trace-a2a-badge"
+                className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 px-2 py-0.5 text-[10px] font-semibold text-indigo-300"
+              >
                 <Waypoints className="h-3 w-3" />
                 A2A Delegated
               </span>
@@ -86,12 +109,21 @@ export default function AgentTraceDrawer({
             </div>
           )}
         </div>
-        {open ? (
-          <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
-        ) : (
-          <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
-        )}
-      </button>
+        <button
+          type="button"
+          onClick={() => setUserOpenState({ turnKey: currentTurnKey, open: !open })}
+          aria-expanded={open}
+          data-testid="trace-toggle-btn"
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 active:scale-95 transition"
+        >
+          <span>{open ? "Hide Trace" : "Show Trace"}</span>
+          {open ? (
+            <ChevronUp className="h-3.5 w-3.5 text-slate-300" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 text-slate-300" />
+          )}
+        </button>
+      </div>
 
       {open && (
         <div className="border-t border-slate-800 px-4 py-3 space-y-2.5 max-h-80 overflow-y-auto">
@@ -100,7 +132,7 @@ export default function AgentTraceDrawer({
               No ADK tool calls yet. Speak or send a command above to inspect live ADK tool calls and A2A handoffs.
             </p>
           ) : (
-            trace.map((item) => {
+            trace.map((item, idx) => {
               const isA2A =
                 item.type === "a2a_delegation" ||
                 item.type === "a2a_response" ||
@@ -120,7 +152,7 @@ export default function AgentTraceDrawer({
 
               return (
                 <div
-                  key={`${item.step}-${item.name}-${item.type}`}
+                  key={`${currentTurnKey}-${item.step}-${item.name}-${item.type}-${idx}`}
                   className={`rounded-xl border p-2.5 text-xs font-mono ${
                     isA2A
                       ? "border-indigo-500/40 bg-indigo-950/40"

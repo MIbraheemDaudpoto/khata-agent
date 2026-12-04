@@ -47,6 +47,7 @@ from backend.db import (
     get_customer_ledger as db_get_customer_ledger,
     list_all_transactions,
     list_chat_turns,
+    check_shop_exists,
     list_customers,
     list_expenses,
     mark_proposal_discarded,
@@ -1185,6 +1186,12 @@ async def get_chat_history(limit: int = Query(default=50, ge=1, le=50)) -> dict[
         "count": len(turns),
         "turns": turns,
     }
+
+
+@app.get("/api/shop/exists")
+async def shop_exists(shop_id: str = Query(..., min_length=3, max_length=64)) -> dict[str, Any]:
+    """Read-only shop existence check; never creates or seeds a shop."""
+    return check_shop_exists(shop_id)
 
 
 @app.get("/api/customers")

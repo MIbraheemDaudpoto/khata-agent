@@ -20,7 +20,50 @@ const API_BASE =
 
 const SHOP_ID_KEY = "khata_shop_id";
 const SESSION_ID_KEY = "khata_session_id";
+const BACKUP_COPIED_KEY = "khata_backup_copied";
 const AGENT_TIMEOUT_MS = 50000;
+
+export const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidShopUuid(value: string): boolean {
+  return UUID_REGEX.test(value.trim());
+}
+
+export function setShopId(shopId: string): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SHOP_ID_KEY, shopId.trim());
+}
+
+export function getBackupCopied(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(BACKUP_COPIED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function markBackupCopied(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(BACKUP_COPIED_KEY, "true");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function checkShopExists(
+  shopId: string
+): Promise<{ exists: boolean; customer_count: number }> {
+  const res = await fetch(
+    `${API_BASE}/api/shop/exists?shop_id=${encodeURIComponent(shopId.trim())}`
+  );
+  if (!res.ok) {
+    throw new ApiError(`Shop check failed (${res.status})`, res.status);
+  }
+  return res.json() as Promise<{ exists: boolean; customer_count: number }>;
+}
 
 export class ApiError extends Error {
   status: number;

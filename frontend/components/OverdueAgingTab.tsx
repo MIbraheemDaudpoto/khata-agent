@@ -8,12 +8,20 @@ import type { OverdueResponse } from "@/lib/types";
 
 interface OverdueAgingTabProps {
   overdueData: OverdueResponse | null;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
 type BucketFilter = "all" | "0-30" | "31-60" | "60+";
 type Tone = "polite" | "firm" | "urdu";
 
-export default function OverdueAgingTab({ overdueData }: OverdueAgingTabProps) {
+export default function OverdueAgingTab({
+  overdueData,
+  loading = false,
+  error: loadError = null,
+  onRetry,
+}: OverdueAgingTabProps) {
   const [bucket, setBucket] = useState<BucketFilter>("all");
   const [tone, setTone] = useState<Tone>("polite");
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -21,10 +29,57 @@ export default function OverdueAgingTab({ overdueData }: OverdueAgingTabProps) {
   const [previewMap, setPreviewMap] = useState<Record<string, string>>({});
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
-  if (!overdueData) {
+  if (loadError && !overdueData) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
-        Loading overdue accounts...
+      <div
+        data-testid="overdue-error-empty"
+        className="rounded-2xl border border-rose-200 bg-rose-50/70 p-6 text-center space-y-3"
+      >
+        <div className="text-sm font-bold text-rose-900">Overdue khata load nahi ho saka</div>
+        <p className="text-xs text-rose-800">{loadError}</p>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-700 px-4 py-2 text-xs font-bold text-white hover:bg-rose-800 active:scale-95 transition"
+          >
+            Dobara Koshish Karein (Retry)
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (!overdueData || (loading && !overdueData)) {
+    return (
+      <div data-testid="overdue-skeletons" className="space-y-3.5" aria-label="Loading overdue accounts">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {[0, 1, 2, 3].map((idx) => (
+            <div key={idx} className="rounded-2xl border border-[#E8DCC3] bg-[#FFFEF8] p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="h-3.5 w-16 rounded khata-skeleton" />
+                <div className="h-4 w-6 rounded-full khata-skeleton" />
+              </div>
+              <div className="h-5 w-20 rounded khata-skeleton" />
+            </div>
+          ))}
+        </div>
+        <div className="h-9 w-full rounded-xl border border-[#E8DCC3] bg-[#FFFEF8] p-2.5 flex items-center justify-between">
+          <div className="h-3.5 w-52 rounded khata-skeleton" />
+          <div className="h-3.5 w-24 rounded khata-skeleton" />
+        </div>
+        {[0, 1, 2].map((idx) => (
+          <div key={idx} className="rounded-2xl border border-[#E8DCC3] bg-[#FFFEF8] p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-2">
+                <div className="h-4 w-32 rounded khata-skeleton" />
+                <div className="h-3 w-44 rounded khata-skeleton" />
+              </div>
+              <div className="h-5 w-20 rounded khata-skeleton" />
+            </div>
+            <div className="h-9 w-full rounded-xl khata-skeleton" />
+          </div>
+        ))}
       </div>
     );
   }
@@ -90,6 +145,20 @@ export default function OverdueAgingTab({ overdueData }: OverdueAgingTabProps) {
 
   return (
     <div className="space-y-3.5">
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+          <span>Purana overdue data dikhaya ja raha hai — {loadError}</span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-800 active:scale-95 transition"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       {/* Aging bucket filter pills */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {buckets.map((b) => {
@@ -102,14 +171,14 @@ export default function OverdueAgingTab({ overdueData }: OverdueAgingTabProps) {
               className={`rounded-2xl border p-2.5 text-left transition ${
                 active
                   ? "border-[#0F6B4E] bg-[#0F6B4E] text-white shadow-xs"
-                  : "border-slate-200 bg-white text-slate-700 hover:border-emerald-700/30"
+                  : "border-[#E8DCC3] bg-[#FFFEF8] text-[#2D1F0E] hover:border-[#0F6B4E]/40"
               }`}
             >
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold">{b.label}</span>
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                    active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                    active ? "bg-white/20 text-white" : "bg-[#FDF6E9] text-[#44403C]"
                   }`}
                 >
                   {b.count}
@@ -117,7 +186,7 @@ export default function OverdueAgingTab({ overdueData }: OverdueAgingTabProps) {
               </div>
               <div
                 className={`mt-1 text-sm font-extrabold tabular-nums ${
-                  active ? "text-white" : "text-slate-900"
+                  active ? "text-white" : "text-[#2D1F0E]"
                 }`}
               >
                 Rs. {b.total.toLocaleString("en-PK")}
@@ -130,7 +199,7 @@ export default function OverdueAgingTab({ overdueData }: OverdueAgingTabProps) {
       {/* Bucket Reconciliation Summary */}
       <div
         data-testid="aging-reconciliation"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2 text-[11px] text-slate-600"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8DCC3] bg-[#FFFEF8] px-3.5 py-2 text-[11px] text-[#44403C]"
       >
         <span className="tabular-nums">
           {isOver30Only ? (

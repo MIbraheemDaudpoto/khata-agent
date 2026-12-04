@@ -44,3 +44,57 @@
 .mic-pulse {
   animation: pulse-ring 1.35s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
+
+@keyframes khata-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+:root {
+  --bazaar-cream: #FDF6E9;
+  --bazaar-paper: #FFFEF8;
+  --bazaar-border: #E8DCC3;
+  --bazaar-ink: #2D1F0E;
+  --bazaar-body: #44403C;
+  --bazaar-emerald-deep: #0A513B;
+  --bazaar-emerald: #0F6B4E;
+  --bazaar-amber: #D97706;
+  --bazaar-gold: #C9A227;
+  --bazaar-amber-wash: #FEF3C7;
+}
+
+.khata-skeleton {
+  background: linear-gradient(
+    90deg,
+    #EDE3C8 25%,
+    #F7EED6 50%,
+    #EDE3C8 75%
+  );
+  background-size: 200% 100%;
+  animation: khata-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes khata-stripes {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 28px 0;
+  }
+}
+
+.khata-progress-stripes {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #0f6b4e,
+    #0f6b4e 7px,
+    #15805d 7px,
+    #15805d 14px
+  );
+  background-size: 28px 28px;
+  animation: khata-stripes 0.8s linear infinite;
+}

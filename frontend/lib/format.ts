@@ -1,6 +1,6 @@
 /** Shared display & sanitization helpers for Khata Agent UI. */
 
-import type { ChatTurn, ConfirmedReceipt, Customer, Transaction } from "./types";
+import type { ChatTurn, ConfirmedReceipt, Customer, LedgerFeedTransaction, Proposal, Transaction } from "./types";
 
 /** Mask the middle 4 digits of a Pakistani or local phone number for list views. */
 export function maskPhone(phone: string | null | undefined): string {
@@ -462,6 +462,68 @@ export function computeMonthlyStatement(
     rows: [...inMonth].reverse(),
     availableMonths,
   };
+}
+
+/** Build short (<30 words) draft-only pre-confirmation read-back for UI & TTS. */
+export function buildPreConfirmDraftText(proposal: Proposal): string {
+  const amt = Number(proposal.total || 0).toLocaleString("en-PK");
+  const itemNames = (proposal.items || [])
+    .map((i) => i.name)
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(", ");
+  const itemsPart = itemNames ? ` (${itemNames})` : "";
+  const who = [proposal.customer_name, proposal.area].filter(Boolean).join(" ").trim();
+
+  if (proposal.kind === "payment") {
+    return `Ye entry abhi save NAHI hui. ${who || "Customer"} se ${amt} rupay wasooli${itemsPart}. Confirm karein to likh doon?`;
+  }
+  if (proposal.kind === "expense") {
+    return `Ye entry abhi save NAHI hui. ${amt} rupay dukaan kharch${itemsPart}. Confirm karein to likh doon?`;
+  }
+  return `Ye entry abhi save NAHI hui. ${who || "Customer"} ko ${amt} rupay udhaar${itemsPart}. Confirm karein to likh doon?`;
+}
+
+function escapeCsvCell(value: unknown): string {
+  const s = String(value ?? "");
+  if (/[",\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+/** Export Roznamcha / full khata transactions as a CSV download. */
+export function exportRoznamchaCsv(transactions: LedgerFeedTransaction[]): void {
+  const headers = [
+    "TxId",
+    "Type",
+    "Customer/Account",
+    "Area/Category",
+    "Items/Note",
+    "Amount (PKR)",
+    "Method",
+    "Timestamp",
+  ];
+  const rows = transactions.map((t) => [
+    escapeCsvCell(t.txId),
+    escapeCsvCell(t.type),
+    escapeCsvCell(t.customer_name || "Shop"),
+    escapeCsvCell(t.area || t.category || ""),
+    escapeCsvCell(t.items),
+    escapeCsvCell(t.amount),
+    escapeCsvCell(t.method || ""),
+    escapeCsvCell(t.timestamp || t.date),
+  ]);
+  const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `khata-roznamcha-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 /** Build shareable WhatsApp / clipboard text for a customer's monthly statement (5.3 style). */

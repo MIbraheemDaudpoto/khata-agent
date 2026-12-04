@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   History,
   Loader2,
   MessageCircle,
@@ -30,6 +31,7 @@ import {
   groupChatTurnsByDate,
   toWhatsAppDigits,
 } from "@/lib/format";
+import { downloadReceiptPng } from "@/lib/receiptPng";
 import type {
   ActionCard,
   ChatTurn,
@@ -99,6 +101,46 @@ const DEMO_CHIPS = [
   "Haji Akram ka WhatsApp reminder likho",
   "Aaj ka hisaab batao",
 ];
+
+const ROTATING_LOADING_LINES = [
+  "Chai pee lo, hisaab ban raha hai…",
+  "Khata aur baqaya barabar gin raha hoon…",
+  "Bas aik lamha, pakka hisaab nikal raha hoon…",
+  "Sab entries dhyan se check ho rahi hain…",
+];
+
+const TOOL_STEP_LABELS: Record<string, string> = {
+  find_customer: "Gahak dhoond raha hoon…",
+  list_customers: "Gahakon ki list check kar raha hoon…",
+  get_customer_balance: "Khata check kar raha hoon…",
+  get_balance: "Khata check kar raha hoon…",
+  get_customer_history: "Purani entries dekh raha hoon…",
+  daily_closing_summary: "Roznamcha gin raha hoon…",
+  list_transactions: "Roznamcha check kar raha hoon…",
+  list_overdue: "Overdue khata check kar raha hoon…",
+  draft_whatsapp_reminder: "WhatsApp reminder likh raha hoon…",
+  propose_transaction: "Entry ka draft tayyar ho raha hai…",
+  propose_expense: "Kharch ka draft tayyar ho raha hai…",
+  transfer_to_agent: "Recovery agent se rabta ho raha hai…",
+};
+
+function getLiveStepLabel(
+  liveStatus: string | null | undefined,
+  liveSteps: LiveExecutionStep[]
+): string {
+  const activeStep = [...liveSteps]
+    .reverse()
+    .find((s) => s.status === "running" || s.status === "a2a");
+  if (activeStep) {
+    if (activeStep.tool.startsWith("A2A")) {
+      return "Recovery agent hisaab check kar raha hai…";
+    }
+    if (TOOL_STEP_LABELS[activeStep.tool]) {
+      return TOOL_STEP_LABELS[activeStep.tool];
+    }
+  }
+  return liveStatus || "Baat samajh raha hoon…";
+}
 
 function formatPkr(amount: number): string {
   return Number(amount || 0).toLocaleString("en-PK");
@@ -249,12 +291,11 @@ export default function VoiceAssistantPanel({
   }, [isLoading]);
 
   const effectiveElapsedSec = isLoading ? loadingElapsedSec : 0;
-  const stagedAgentLabel =
-    effectiveElapsedSec < 2
-      ? "1/3: Baat / parcha samajh raha hoon..."
-      : effectiveElapsedSec < 6
-      ? "2/3: Khata aur Firestore tools check ho rahe hain..."
-      : "3/3: Jawab aur Urdu awaaz tayyar ho rahi hai...";
+  const liveStepLabel = getLiveStepLabel(liveStatus, liveSteps);
+  const rotatingLine =
+    ROTATING_LOADING_LINES[
+      Math.floor(effectiveElapsedSec / 3) % ROTATING_LOADING_LINES.length
+    ];
 
   const remainingMicSec = Math.max(0, MAX_RECORD_SECONDS - recordSeconds);
 
@@ -576,7 +617,7 @@ export default function VoiceAssistantPanel({
   };
 
   return (
-    <section className="rounded-3xl bg-white border border-emerald-900/10 shadow-sm p-4 sm:p-5 space-y-4">
+    <section className="rounded-3xl bg-[#FFFEF8] border border-[#E8DCC3] shadow-sm p-4 sm:p-5 space-y-4">
       <input
         ref={fileInputRef}
         type="file"
@@ -643,7 +684,7 @@ export default function VoiceAssistantPanel({
           </button>
         </div>
 
-        <p className="mt-2.5 text-sm font-semibold text-slate-800">
+        <p className="mt-2.5 text-sm font-semibold text-[#2D1F0E]">
           {isRecording
             ? tapLockedRecording
               ? `Sun raha hoon (${remainingMicSec}s baqi) — bhejney ke liye dobara tap karein`
@@ -919,7 +960,7 @@ export default function VoiceAssistantPanel({
                             <div
                               dir="ltr"
                               data-testid="past-turn-expanded"
-                              className="border-t border-slate-100 bg-[#F9FAF7] px-3 py-2.5 text-xs text-slate-800 space-y-2"
+                              className="border-t border-[#E8DCC3] bg-[#FDF6E9] px-3 py-2.5 text-xs text-[#2D1F0E] space-y-2"
                             >
                               <div className="text-[10px] text-slate-400 tabular-nums">
                                 {formatPktDateTime(turn.created_at)}
@@ -976,7 +1017,7 @@ export default function VoiceAssistantPanel({
 
       {/* Live Agent Reply Bubble */}
       {(lastUserPrompt || agentReply) && (
-        <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-[#F9FAF7] p-3.5">
+        <div className="space-y-2.5 rounded-2xl border border-[#E8DCC3] bg-[#FDF6E9] p-3.5">
           {lastUserPrompt && (
             <div className="flex justify-end">
               <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[#0F6B4E] px-3.5 py-2 text-xs sm:text-sm text-white shadow-xs">
@@ -991,23 +1032,44 @@ export default function VoiceAssistantPanel({
               className="rounded-xl border border-emerald-200/90 bg-white px-3 py-2.5 text-xs text-slate-700 space-y-2"
             >
               {isLoading && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0F6B4E]" />
-                    <span className="font-semibold text-slate-800">
-                      {liveStatus || stagedAgentLabel}
-                    </span>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#0F6B4E]" />
+                      <span
+                        data-testid="live-step-label"
+                        className="font-bold text-slate-900 truncate"
+                      >
+                        {liveStepLabel}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 tabular-nums">
+                        0:{String(effectiveElapsedSec).padStart(2, "0")}
+                      </span>
+                    </div>
+                    {onCancelTurn && (
+                      <button
+                        type="button"
+                        onClick={onCancelTurn}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 active:scale-95 transition"
+                      >
+                        <X className="h-3 w-3 text-rose-600" />
+                        Cancel
+                      </button>
+                    )}
                   </div>
-                  {onCancelTurn && (
-                    <button
-                      type="button"
-                      onClick={onCancelTurn}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      <X className="h-3 w-3 text-rose-600" />
-                      Cancel
-                    </button>
-                  )}
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full bg-emerald-100"
+                    role="progressbar"
+                    aria-label="Agent work in progress"
+                  >
+                    <div className="h-full w-full khata-progress-stripes opacity-90" />
+                  </div>
+                  <div
+                    data-testid="rotating-loading-line"
+                    className="text-[11px] font-medium text-emerald-900/90"
+                  >
+                    {rotatingLine}
+                  </div>
                 </div>
               )}
 
@@ -1133,7 +1195,7 @@ export default function VoiceAssistantPanel({
 
               <div
                 dir="ltr"
-                className="rounded-2xl rounded-tl-sm border border-emerald-900/10 bg-white px-3.5 py-3 text-sm leading-relaxed text-slate-800 shadow-2xs space-y-2"
+                className="rounded-2xl rounded-tl-sm border border-[#E8DCC3] bg-[#FFFEF8] px-3.5 py-3 text-sm leading-relaxed text-[#2D1F0E] shadow-2xs space-y-2"
               >
                 <ReactMarkdown
                   components={{
@@ -1235,7 +1297,15 @@ export default function VoiceAssistantPanel({
           <p className="text-xs text-rose-900 tabular-nums">
             Mojooda Baqaya: <strong>Rs. {formatPkr(activeActionCard.balance)}</strong>. Kya aap waqai is customer ko khata se delete karna chahte hain?
           </p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onDismissActionCard?.()}
+              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50 active:scale-95 transition"
+            >
+              <X className="h-4 w-4" />
+              Cancel
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1245,18 +1315,10 @@ export default function VoiceAssistantPanel({
                   text: `Haan, ${card.customer_name} (id: ${card.customer_id}) ko delete kar do, confirmed=true`,
                 });
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 active:scale-95"
+              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 active:scale-95 transition"
             >
-              <Check className="h-3.5 w-3.5" />
-              Confirm &amp; Delete
-            </button>
-            <button
-              type="button"
-              onClick={() => onDismissActionCard?.()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              <X className="h-3.5 w-3.5" />
-              Cancel
+              <Check className="h-4 w-4" />
+              Delete
             </button>
           </div>
         </div>
@@ -1267,7 +1329,7 @@ export default function VoiceAssistantPanel({
         <div
           dir="ltr"
           data-testid="proposal-review-card"
-          className="rounded-2xl border-2 border-emerald-700/25 bg-white p-4 shadow-sm space-y-3"
+          className="rounded-2xl border-2 border-[#0A513B]/30 bg-[#FFFEF8] p-4 shadow-sm space-y-3"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -1282,10 +1344,10 @@ export default function VoiceAssistantPanel({
                   }`}
                 >
                   {activeProposal.kind === "udhaar"
-                    ? "Udhaar Entry"
+                    ? "Draft: Udhaar"
                     : activeProposal.kind === "payment"
-                    ? "Wasooli (Payment)"
-                    : "Roznamcha Kharch"}
+                    ? "Draft: Wasooli"
+                    : "Draft: Kharch"}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -1297,7 +1359,13 @@ export default function VoiceAssistantPanel({
                   }`}
                 >
                   {transactionState === "saving" && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {transactionState || "awaiting_approval"}
+                  {transactionState === "saving"
+                    ? "Save ho raha hai…"
+                    : transactionState === "failed"
+                    ? "Save nahi hua"
+                    : transactionState === "expired"
+                    ? "Waqt khatam (Expired)"
+                    : "Ye likhna hai (Draft)"}
                 </span>
               </div>
               <h3 className="mt-1.5 text-base font-extrabold text-slate-950">
@@ -1340,7 +1408,7 @@ export default function VoiceAssistantPanel({
 
           {/* Balance & Credit-Limit Position */}
           {activeProposal.new_balance !== null && (
-            <div className="rounded-xl border border-slate-200 bg-[#F9FAF7] p-3 space-y-2">
+            <div className="rounded-xl border border-[#E8DCC3] bg-[#FDF6E9] p-3 space-y-2">
               <div className="flex items-center justify-between text-sm">
                 <span className="font-semibold text-slate-700">Naya Balance (confirm ke baad)</span>
                 <span className="font-extrabold text-slate-950">
@@ -1698,40 +1766,52 @@ export default function VoiceAssistantPanel({
               </div>
             )}
 
-            {/* Share Buttons */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {waDigits ? (
-                <a
-                  data-testid="whatsapp-share-link"
-                  href={`https://wa.me/${waDigits}?text=${encodeURIComponent(shareText)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#25D366] px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-2xs hover:bg-[#1EBE5D] active:scale-95 transition"
-                >
-                  <MessageCircle className="h-4 w-4" />
-                  WhatsApp par bhejo
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="whatsapp-share-fallback"
-                  onClick={handleCopyReceipt}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#25D366]/20 border border-[#25D366]/50 px-4 py-2.5 text-xs font-extrabold text-emerald-950 hover:bg-[#25D366]/30 active:scale-95 transition"
-                >
-                  <MessageCircle className="h-4 w-4 text-emerald-700" />
-                  WhatsApp par bhejo
-                </button>
-              )}
-
+            {/* Receipt Actions: [Download Receipt PNG] [Copy WhatsApp] [Share to WhatsApp] */}
+            <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
-                data-testid="copy-receipt-button"
-                onClick={handleCopyReceipt}
-                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-700/30 bg-white px-4 py-2.5 text-xs font-bold text-emerald-950 hover:bg-emerald-100 active:scale-95 transition"
+                data-testid="download-receipt-png"
+                onClick={() => downloadReceiptPng(confirmedReceipt)}
+                className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#0A513B] bg-[#0F6B4E] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[3px_3px_0px_#0A513B] hover:bg-[#0A513B] active:scale-95 transition"
               >
-                <Copy className="h-4 w-4 text-[#0F6B4E]" />
-                Copy karein
+                <Download className="h-4 w-4 shrink-0" />
+                Receipt PNG Download karein
               </button>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="copy-receipt-button"
+                  onClick={handleCopyReceipt}
+                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-emerald-700/35 bg-white px-4 py-2.5 text-xs font-extrabold text-emerald-950 hover:bg-emerald-100 active:scale-95 transition"
+                >
+                  <Copy className="h-4 w-4 shrink-0 text-[#0F6B4E]" />
+                  Copy WhatsApp
+                </button>
+
+                {waDigits ? (
+                  <a
+                    data-testid="whatsapp-share-link"
+                    href={`https://wa.me/${waDigits}?text=${encodeURIComponent(shareText)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#25D366] px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-2xs hover:bg-[#1EBE5D] active:scale-95 transition"
+                  >
+                    <MessageCircle className="h-4 w-4 shrink-0" />
+                    Share to WhatsApp
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="whatsapp-share-fallback"
+                    onClick={handleCopyReceipt}
+                    className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#25D366]/20 border border-[#25D366]/50 px-4 py-2.5 text-xs font-extrabold text-emerald-950 hover:bg-[#25D366]/30 active:scale-95 transition"
+                  >
+                    <MessageCircle className="h-4 w-4 shrink-0 text-emerald-700" />
+                    Share to WhatsApp
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         );

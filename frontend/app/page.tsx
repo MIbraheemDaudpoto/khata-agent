@@ -20,6 +20,7 @@ import AgentTraceDrawer from "@/components/AgentTraceDrawer";
 import ClosingSummaryModal from "@/components/ClosingSummaryModal";
 import CustomerCard from "@/components/CustomerCard";
 import CustomerHistoryModal from "@/components/CustomerHistoryModal";
+import DukaanBackupCard from "@/components/DukaanBackupCard";
 import OverdueAgingTab from "@/components/OverdueAgingTab";
 import RoznamchaTransactionsTab from "@/components/RoznamchaTransactionsTab";
 import VoiceAssistantPanel, { type AgentTurnInput } from "@/components/VoiceAssistantPanel";
@@ -36,7 +37,7 @@ import {
   getSessionId,
   streamAgent,
 } from "@/lib/api";
-import { toShortReceiptId } from "@/lib/format";
+import { buildPreConfirmDraftText, toShortReceiptId } from "@/lib/format";
 import type {
   ActionCard,
   ChatTurn,
@@ -60,6 +61,47 @@ export default function KhataHomePage() {
   const [lastTurn, setLastTurn] = useState<AgentTurnInput | null>(null);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<
+    "checking" | "a2a_ready" | "connected" | "offline"
+  >("checking");
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
+  const [todayPktDate, setTodayPktDate] = useState<string>("");
+  const lastA2ASuccessRef = useRef<number | null>(null);
+
+  const formatNowHHMM = useCallback(() => {
+    return new Date().toLocaleTimeString("en-PK", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZone: "Asia/Karachi",
+    });
+  }, []);
+
+  const markStatusFromHealth = useCallback(
+    (h: HealthResponse | null, a2aObserved = false) => {
+      const now = Date.now();
+      setLastCheckedAt(formatNowHHMM());
+      setTodayPktDate(
+        new Date().toLocaleDateString("en-PK", {
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+          timeZone: "Asia/Karachi",
+        })
+      );
+      if (a2aObserved || h?.recoveryA2AOnline) {
+        lastA2ASuccessRef.current = now;
+        setConnectionStatus("a2a_ready");
+        return;
+      }
+      if (lastA2ASuccessRef.current && now - lastA2ASuccessRef.current < 5 * 60 * 1000) {
+        setConnectionStatus("a2a_ready");
+        return;
+      }
+      setConnectionStatus("connected");
+    },
+    [formatNowHHMM]
+  );
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [allTransactions, setAllTransactions] = useState<LedgerFeedTransaction[]>([]);
   const [totalReceivable, setTotalReceivable] = useState(0);
@@ -68,7 +110,17 @@ export default function KhataHomePage() {
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [addCustomerModalOpen, setAddCustomerModalOpen] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
-  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [highlightedIds, setHighlightedIds] = useState<string[]>([]);
+  const [deleteToast, setDeleteToast] = useState<string | null>(null);
+  const deleteToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showDeleteToast = useCallback((msg: string) => {
+    if (deleteToastTimerRef.current) clearTimeout(deleteToastTimerRef.current);
+    setDeleteToast(msg);
+    deleteToastTimerRef.current = setTimeout(() => {
+      setDeleteToast(null);
+    }, 5500);
+  }, []);
 
   const [lastUserPrompt, setLastUserPrompt] = useState<string | null>(null);
   const [agentReply, setAgentReply] = useState<string | null>(null);
@@ -99,13 +151,14 @@ export default function KhataHomePage() {
     traceCountRef.current = trace.length;
   }, [trace]);
 
-  const triggerHighlight = useCallback((id?: string | null) => {
-    if (!id) return;
+  const triggerHighlight = useCallback((ids?: string | string[] | null) => {
+    const list = Array.isArray(ids) ? ids.filter(Boolean) : ids ? [ids] : [];
+    if (list.length === 0) return;
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-    setHighlightedId(id);
+    setHighlightedIds(list);
     highlightTimerRef.current = setTimeout(() => {
-      setHighlightedId(null);
-    }, 3500);
+      setHighlightedIds([]);
+    }, 4000);
   }, []);
 
   const loadLedger = useCallback(async () => {
@@ -120,6 +173,7 @@ export default function KhataHomePage() {
       fetchAllTransactions(100).catch(() => null),
     ]);
     if (h) setHealth(h);
+    markStatusFromHealth(h);
     setCustomers(custRes.customers);
     setTotalReceivable(custRes.totalReceivable);
     setOverdueData(ovRes);
@@ -130,7 +184,7 @@ export default function KhataHomePage() {
     }
     setHasLoadedLedger(true);
     setLedgerLoadError(null);
-  }, []);
+  }, [markStatusFromHealth]);
 
   const refreshData = useCallback(async () => {
     setRefreshing(true);
@@ -144,10 +198,12 @@ export default function KhataHomePage() {
           : "Backend se rabta nahi ho saka.";
       setLedgerLoadError(msg);
       setError(msg);
+      setConnectionStatus("offline");
+      setLastCheckedAt(formatNowHHMM());
     } finally {
       setRefreshing(false);
     }
-  }, [loadLedger]);
+  }, [loadLedger, formatNowHHMM]);
 
   useEffect(() => {
     let active = true;
@@ -165,6 +221,7 @@ export default function KhataHomePage() {
         ]);
         if (!active) return;
         if (h) setHealth(h);
+        markStatusFromHealth(h);
         setCustomers(custRes.customers);
         setTotalReceivable(custRes.totalReceivable);
         setOverdueData(ovRes);
@@ -183,6 +240,17 @@ export default function KhataHomePage() {
         }
         setHasLoadedLedger(true);
         setLedgerLoadError(null);
+        if (
+          typeof window !== "undefined" &&
+          window.sessionStorage.getItem("khata_restored_notice") === "1"
+        ) {
+          window.sessionStorage.removeItem("khata_restored_notice");
+          showDeleteToast(
+            `Dukaan load ho gayi — Bismillah Kiryana Store, Kul Baqaya Rs. ${Number(
+              custRes.totalReceivable || 0
+            ).toLocaleString("en-PK")}`
+          );
+        }
       } catch (err) {
         if (!active) return;
         const msg =
@@ -191,6 +259,8 @@ export default function KhataHomePage() {
             : "Backend se rabta nahi ho saka.";
         setLedgerLoadError(msg);
         setError(msg);
+        setConnectionStatus("offline");
+        setLastCheckedAt(formatNowHHMM());
       } finally {
         if (active) setInitialLoading(false);
       }
@@ -198,7 +268,7 @@ export default function KhataHomePage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [formatNowHHMM, markStatusFromHealth, showDeleteToast]);
 
   const handleCancelTurn = () => {
     if (agentAbortRef.current) {
@@ -225,6 +295,7 @@ export default function KhataHomePage() {
     setActiveProposal(null);
     setActiveActionCard(null);
     setTrace([]);
+    setActiveTurnId(null);
     setA2aDelegated(false);
     setLiveStatus("Samajh raha hoon...");
     setLiveSteps([]);
@@ -254,7 +325,11 @@ export default function KhataHomePage() {
           session_id: getSessionId(),
         },
         {
-          onStatus: (msg) => setLiveStatus(msg),
+          onStatus: (msg) => {
+            setLiveStatus(msg);
+            setLastCheckedAt(formatNowHHMM());
+            setConnectionStatus((cur) => (cur === "offline" || cur === "checking" ? "connected" : cur));
+          },
           onToolCall: (ev) => {
             setLiveSteps((prev) => [
               ...prev,
@@ -297,6 +372,7 @@ export default function KhataHomePage() {
           },
           onA2aEvent: (ev) => {
             setA2aDelegated(true);
+            markStatusFromHealth(health, true);
             if (ev.status === "delegated") {
               setLiveSteps((prev) => [
                 ...prev,
@@ -324,11 +400,24 @@ export default function KhataHomePage() {
         const heard = (res.heard_text || "").trim();
         setLastUserPrompt(heard ? `🎤 "${heard}"` : "🎤 (Awaaz saaf nahi aayi)");
       }
-      setAgentReply(res.reply);
-      setSpokenReply(res.spoken_reply ?? null);
-      setTtsAudioBase64(res.tts_audio_base64 ?? null);
+      if (res.proposal) {
+        const draftText = buildPreConfirmDraftText(res.proposal);
+        setAgentReply(draftText);
+        setSpokenReply(draftText);
+        setTtsAudioBase64(null);
+      } else {
+        setAgentReply(res.reply);
+        setSpokenReply(res.spoken_reply ?? null);
+        setTtsAudioBase64(res.tts_audio_base64 ?? null);
+      }
       setTtsMimeType(res.tts_mime_type || "audio/mpeg");
       setA2aDelegated(res.a2a_delegated);
+      if (res.a2a_delegated) {
+        markStatusFromHealth(health, true);
+      } else {
+        setLastCheckedAt(formatNowHHMM());
+        setConnectionStatus((cur) => (cur === "offline" || cur === "checking" ? "connected" : cur));
+      }
       setTrace(res.trace || []);
       setActiveTurnId(res.turn_id ?? null);
       setConsecutiveFailures(0);
@@ -428,7 +517,9 @@ export default function KhataHomePage() {
       setTtsAudioBase64(res.tts_audio_base64 ?? null);
       setTtsMimeType(res.tts_mime_type || "audio/mpeg");
       await refreshData();
-      triggerHighlight(activeProposal.customer_id || stableTxId);
+      triggerHighlight(
+        [activeProposal.customer_id, stableTxId].filter((v): v is string => Boolean(v))
+      );
     } catch (err) {
       if (err instanceof ApiError && err.status === 410) {
         setTransactionState("expired");
@@ -500,6 +591,33 @@ export default function KhataHomePage() {
     (overdueData?.agingBuckets["31-60"].count || 0) +
     (overdueData?.agingBuckets["60+"].count || 0);
 
+  const urgentCustomers = useMemo(
+    () =>
+      customers
+        .filter((c) => c.daysOverdue > 30)
+        .sort((a, b) => b.daysOverdue - a.daysOverdue),
+    [customers]
+  );
+
+  const displayedTabCustomers = useMemo(() => {
+    if (search.trim()) return filteredCustomers;
+    return urgentCustomers.length > 0
+      ? customers.filter((c) => c.daysOverdue <= 30)
+      : customers;
+  }, [customers, filteredCustomers, search, urgentCustomers.length]);
+
+  const latestPaymentSub = useMemo(() => {
+    const p = allTransactions.find((t) => t.type === "payment");
+    if (!p) return "Aaj ki wasooli";
+    const who = p.customer_name || "Customer";
+    return p.method ? `${who} — ${p.method}` : who;
+  }, [allTransactions]);
+
+  const latestExpenseSub = useMemo(() => {
+    const e = allTransactions.find((t) => t.type === "expense");
+    return e?.items || "Aaj ka roznamcha";
+  }, [allTransactions]);
+
   return (
     <div className="min-h-screen pb-10">
       {/* Sticky Top Bar */}
@@ -520,14 +638,6 @@ export default function KhataHomePage() {
               </div>
               <div className="flex items-center gap-2 text-[11px] text-emerald-100/90">
                 <span className="truncate">Bismillah Kiryana Store</span>
-                <span className="inline-flex items-center gap-1 shrink-0">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      health?.recoveryA2AOnline ? "bg-emerald-300" : "bg-amber-300"
-                    }`}
-                  />
-                  {health?.recoveryA2AOnline ? "A2A Ready" : "API"}
-                </span>
               </div>
             </div>
           </div>
@@ -544,15 +654,15 @@ export default function KhataHomePage() {
       </header>
 
       {/* Mobile Pane Switcher (< lg) */}
-      <div className="lg:hidden sticky top-[61px] z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs px-3.5 py-2">
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+      <div className="lg:hidden sticky top-[61px] z-20 border-b border-[#E8DCC3] bg-[#FFFEF8]/95 backdrop-blur-xs px-3.5 py-2">
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#FDF6E9] border border-[#E8DCC3] p-1">
           <button
             type="button"
             onClick={() => setMobilePane("munshi")}
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
               mobilePane === "munshi"
                 ? "bg-[#0F6B4E] text-white shadow-2xs"
-                : "text-slate-600 hover:text-slate-900"
+                : "text-[#44403C] hover:text-[#2D1F0E]"
             }`}
           >
             <Mic className="h-3.5 w-3.5" />
@@ -564,7 +674,7 @@ export default function KhataHomePage() {
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
               mobilePane === "ledger"
                 ? "bg-[#0F6B4E] text-white shadow-2xs"
-                : "text-slate-600 hover:text-slate-900"
+                : "text-[#44403C] hover:text-[#2D1F0E]"
             }`}
           >
             <BookOpen className="h-3.5 w-3.5" />
@@ -574,7 +684,134 @@ export default function KhataHomePage() {
       </div>
 
       {/* Main Split-Screen Workspace Container */}
-      <main className="mx-auto max-w-7xl px-3.5 sm:px-5 pt-4 space-y-4">
+      <main className="mx-auto max-w-7xl px-3.5 sm:px-5 pt-4 space-y-5">
+        {/* HERO CARD — "Aaj ka Hisaab" (full-width, above everything else) */}
+        {initialLoading || (!hasLoadedLedger && !ledgerLoadError) ? (
+          <section
+            data-testid="kpi-skeletons"
+            aria-label="Loading Aaj ka Hisaab"
+            className="rounded-2xl border-[2.5px] border-[#2D1F0E] bg-[#0A513B] p-4 sm:p-5 text-white shadow-[4px_4px_0px_#2D1F0E] space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#C9A227]/45 pb-3">
+              <div className="h-4 w-44 rounded bg-white/15 animate-pulse" />
+              <div className="h-5 w-28 rounded-full bg-white/15 animate-pulse" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="rounded-xl bg-white/10 p-3 space-y-2">
+                  <div className="h-3 w-20 rounded bg-white/20 animate-pulse" />
+                  <div className="h-7 w-28 rounded bg-white/25 animate-pulse" />
+                  <div className="h-3 w-32 rounded bg-white/15 animate-pulse" />
+                </div>
+              ))}
+            </div>
+            <div className="h-4 w-72 max-w-full rounded bg-white/15 animate-pulse" />
+          </section>
+        ) : ledgerLoadError && !hasLoadedLedger ? null : (() => {
+          const recoveredToday = closingSummary?.paymentsRecoveredToday ?? 0;
+          const expensesToday = closingSummary?.expensesToday ?? 0;
+          const netCashFlow = recoveredToday - expensesToday;
+
+          return (
+            <section
+              data-testid="dukaan-counter-hero"
+              className="rounded-2xl border-[2.5px] border-[#2D1F0E] bg-[#0A513B] p-4 sm:p-5 text-white shadow-[4px_4px_0px_#2D1F0E] space-y-3.5"
+            >
+              {/* Hero Header Row */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#C9A227]/45 pb-2.5">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                  <span className="text-xs sm:text-sm font-extrabold tracking-tight text-white">
+                    Bismillah Kiryana Store
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-100/80 tabular-nums">
+                    · {todayPktDate} (PKT)
+                  </span>
+                </div>
+                <span
+                  data-testid="header-status-pill"
+                  title={lastCheckedAt ? `Last checked ${lastCheckedAt} PKT` : "Checking connection…"}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[11px] font-bold text-white shrink-0"
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      connectionStatus === "a2a_ready"
+                        ? "bg-emerald-300"
+                        : connectionStatus === "connected"
+                        ? "bg-emerald-200"
+                        : connectionStatus === "checking"
+                        ? "bg-amber-300 animate-pulse"
+                        : "bg-rose-400"
+                    }`}
+                  />
+                  <span>
+                    {connectionStatus === "a2a_ready"
+                      ? "A2A Ready"
+                      : connectionStatus === "connected"
+                      ? "Connected"
+                      : connectionStatus === "checking"
+                      ? "Checking…"
+                      : "Offline — dobara connect ho raha hai…"}
+                  </span>
+                  {lastCheckedAt && (
+                    <span className="text-emerald-100/80 tabular-nums">
+                      · {lastCheckedAt}
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              {/* Hero Primary Story: Aaj Wasooli (biggest) -> Aaj Kharch -> Net */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+                <div className="rounded-xl border border-white/15 bg-white/10 px-3.5 py-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-100">
+                    Aaj Wasooli
+                  </div>
+                  <div className="mt-1 text-2xl sm:text-3xl font-black text-white tabular-nums leading-tight">
+                    Rs. {recoveredToday.toLocaleString("en-PK")}
+                  </div>
+                  <div className="mt-1 text-xs font-medium text-emerald-100/90 truncate">
+                    {latestPaymentSub}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-amber-300/30 bg-white/8 px-3.5 py-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-amber-200">
+                    Aaj Kharch
+                  </div>
+                  <div className="mt-1 text-xl sm:text-2xl font-extrabold text-amber-300 tabular-nums leading-tight">
+                    Rs. {expensesToday.toLocaleString("en-PK")}
+                  </div>
+                  <div className="mt-1 text-xs font-medium text-amber-100/90 truncate">
+                    {latestExpenseSub}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-emerald-300/30 bg-white/8 px-3.5 py-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-100">
+                    Net
+                  </div>
+                  <div className="mt-1 text-xl sm:text-2xl font-extrabold text-emerald-200 tabular-nums leading-tight">
+                    {netCashFlow >= 0 ? "+" : "-"}Rs.{" "}
+                    {Math.abs(netCashFlow).toLocaleString("en-PK")}
+                  </div>
+                  <div className="mt-1 text-xs font-medium text-emerald-100/85 truncate">
+                    Wasooli − Kharch (aaj)
+                  </div>
+                </div>
+              </div>
+
+              {/* Hero Secondary Summary Line (exact ledger totals) */}
+              <div
+                data-testid="hero-ledger-summary"
+                className="border-t border-[#C9A227]/35 pt-2.5 text-xs sm:text-sm font-semibold text-[#FEF3C7] tabular-nums leading-relaxed"
+              >
+                Kul Baqaya Rs. {totalReceivable.toLocaleString("en-PK")} · {customers.length} customers · Overdue Rs.{" "}
+                {(overdueData?.totalOverdueAmount ?? 0).toLocaleString("en-PK")} ({overdueData?.count ?? 0} khate,{" "}
+                {over30Count} urgent &gt;30d)
+              </div>
+            </section>
+          );
+        })()}
         {/* Status Banner if Gemini Key not yet set */}
         {health && !health.geminiKeyConfigured && (
           <div className="flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
@@ -625,6 +862,7 @@ export default function KhataHomePage() {
               onSelectTurnTrace={(turn) => {
                 if (turn.trace && turn.trace.length > 0) {
                   setTrace(turn.trace);
+                  setActiveTurnId(turn.turn_id);
                   setA2aDelegated(Boolean(turn.trace_summary?.a2a_delegated));
                 }
               }}
@@ -633,108 +871,90 @@ export default function KhataHomePage() {
             />
 
             {/* Collapsible Agent & A2A Trace Drawer */}
-            <AgentTraceDrawer trace={trace} a2aDelegated={a2aDelegated} />
+            <AgentTraceDrawer trace={trace} a2aDelegated={a2aDelegated} turnId={activeTurnId} />
           </div>
 
           {/* RIGHT PANE: Live Auto-Syncing Shop Ledger */}
           <div
-            className={`lg:col-span-7 space-y-4 ${
+            className={`lg:col-span-7 space-y-5 ${
               mobilePane === "ledger" ? "block" : "hidden lg:block"
             }`}
           >
-
-        {/* Quick KPI Strip — never show Rs. 0 while fetching or when initial load failed */}
-        {initialLoading || (!hasLoadedLedger && !ledgerLoadError) ? (
-          <section
-            data-testid="kpi-skeletons"
-            className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
-            aria-label="Loading metrics"
-          >
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className="rounded-2xl border border-slate-200 bg-white p-3 animate-pulse space-y-2"
+            {/* (a) Aaj Dhyaan Dene Wale — Urgent >30d customers first */}
+            {hasLoadedLedger && urgentCustomers.length > 0 && (
+              <section
+                data-testid="urgent-customers-section"
+                className="rounded-2xl border border-[#E8DCC3] bg-[#FEF3C7]/65 p-3.5 space-y-3"
               >
-                <div className="h-3 w-20 rounded bg-slate-200" />
-                <div className="h-5 w-24 rounded bg-slate-200" />
-              </div>
-            ))}
-          </section>
-        ) : ledgerLoadError && !hasLoadedLedger ? null : (
-          <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="rounded-2xl border border-slate-200 bg-white p-3">
-              <div className="text-[11px] font-medium text-slate-500">Total Khata</div>
-              <div className="mt-0.5 text-sm sm:text-base font-extrabold text-slate-900 tabular-nums">
-                Rs. {totalReceivable.toLocaleString("en-PK")}
-              </div>
-            </div>
-            <div className="rounded-2xl border border-amber-200/80 bg-amber-50/50 p-3">
-              <div className="text-[11px] font-medium text-amber-800">Today Expenses</div>
-              <div className="mt-0.5 text-sm sm:text-base font-extrabold text-amber-950 tabular-nums">
-                Rs. {(closingSummary?.expensesToday ?? 0).toLocaleString("en-PK")}
-              </div>
-            </div>
-            <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3">
-              <div className="text-[11px] font-medium text-emerald-800">Net Cash Flow</div>
-              <div className="mt-0.5 text-sm sm:text-base font-extrabold text-emerald-900 tabular-nums">
-                {((closingSummary?.paymentsRecoveredToday ?? 0) -
-                  (closingSummary?.expensesToday ?? 0)) >= 0
-                  ? "+"
-                  : "-"}
-                Rs.{" "}
-                {Math.abs(
-                  (closingSummary?.paymentsRecoveredToday ?? 0) -
-                    (closingSummary?.expensesToday ?? 0)
-                ).toLocaleString("en-PK")}
-              </div>
-            </div>
-            <div className="rounded-2xl border border-rose-200/80 bg-rose-50/70 p-3">
-              <div className="text-[11px] font-medium text-rose-700">&gt;30d Overdue</div>
-              <div className="mt-0.5 text-sm sm:text-base font-extrabold text-rose-800 tabular-nums">
-                {over30Count} Urgent
-              </div>
-            </div>
-          </section>
-        )}
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm sm:text-base font-extrabold text-[#2D1F0E] flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-[#DC2626] shrink-0" />
+                    Aaj Dhyaan Dene Wale
+                  </h2>
+                  <span className="rounded-full bg-[#FEE2E2] border border-[#DC2626]/30 px-2.5 py-0.5 text-[11px] font-bold text-[#991B1B] tabular-nums">
+                    {urgentCustomers.length} urgent &gt;30d
+                  </span>
+                </div>
+                <div className="space-y-3">
+                  {urgentCustomers.map((customer) => (
+                    <CustomerCard
+                      key={`urgent-${customer.id}`}
+                      customer={customer}
+                      highlighted={highlightedIds.includes(customer.id)}
+                      onAskBalance={(c) => handleSendTurn({ text: `${c.name} ka hisaab batao` })}
+                      onSelectCustomer={(c) => setSelectedCustomerId(c.id)}
+                      onMutated={async (id) => {
+                        await refreshData();
+                        if (id) triggerHighlight(id);
+                      }}
+                      onDeletedToast={showDeleteToast}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Dukaan Backup & Restore Card (under hero/urgent, above tabs) */}
+            <DukaanBackupCard transactions={allTransactions} />
 
         {/* Tab Navigation */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs">
+          <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex rounded-2xl border border-[#E8DCC3] bg-[#FFFEF8] p-1 shadow-2xs">
             <button
               type="button"
               onClick={() => setActiveTab("customers")}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+              className={`inline-flex items-center justify-center gap-1 rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition ${
                 activeTab === "customers"
                   ? "bg-[#0F6B4E] text-white"
-                  : "text-slate-600 hover:text-slate-900"
+                  : "text-[#44403C] hover:text-[#2D1F0E]"
               }`}
             >
-              <Users className="h-3.5 w-3.5" />
-              Customers ({initialLoading && !hasLoadedLedger ? "..." : customers.length})
+              <Users className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Customers ({initialLoading && !hasLoadedLedger ? "..." : customers.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab("transactions")}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+              className={`inline-flex items-center justify-center gap-1 rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition ${
                 activeTab === "transactions"
                   ? "bg-[#0F6B4E] text-white"
-                  : "text-slate-600 hover:text-slate-900"
+                  : "text-[#44403C] hover:text-[#2D1F0E]"
               }`}
             >
-              <ListOrdered className="h-3.5 w-3.5" />
-              Roznamcha ({initialLoading && !hasLoadedLedger ? "..." : allTransactions.length})
+              <ListOrdered className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Roznamcha ({initialLoading && !hasLoadedLedger ? "..." : allTransactions.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab("overdue")}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+              className={`inline-flex items-center justify-center gap-1 rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition ${
                 activeTab === "overdue"
                   ? "bg-[#0F6B4E] text-white"
-                  : "text-slate-600 hover:text-slate-900"
+                  : "text-[#44403C] hover:text-[#2D1F0E]"
               }`}
             >
-              <Clock className="h-3.5 w-3.5" />
-              Overdue ({initialLoading && !overdueData ? "..." : overdueData?.count ?? 0})
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Overdue ({initialLoading && !overdueData ? "..." : overdueData?.count ?? 0})</span>
             </button>
           </div>
 
@@ -742,7 +962,7 @@ export default function KhataHomePage() {
             <button
               type="button"
               onClick={() => setAddCustomerModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl bg-[#0F6B4E] px-3 py-2 text-xs font-bold text-white shadow-2xs hover:bg-[#0B553D] active:scale-95 transition"
+              className="inline-flex items-center gap-1 rounded-xl bg-[#0F6B4E] px-3 py-2 text-xs font-bold text-white shadow-2xs hover:bg-[#0A513B] active:scale-95 transition"
             >
               <UserPlus className="h-3.5 w-3.5" />
               + Naya Customer
@@ -751,7 +971,7 @@ export default function KhataHomePage() {
               type="button"
               onClick={refreshData}
               disabled={refreshing}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E8DCC3] bg-[#FFFEF8] px-2.5 py-2 text-xs font-semibold text-[#44403C] hover:bg-[#FDF6E9]"
               title="Refresh khata data"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
@@ -761,35 +981,55 @@ export default function KhataHomePage() {
 
         {/* Tab Content */}
         {activeTab === "customers" ? (
-          <section className="space-y-3">
+          <section className="space-y-3 pt-1">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm sm:text-base font-extrabold text-[#2D1F0E]">
+                Sab Customers
+              </h2>
+              {hasLoadedLedger && (
+                <span className="text-xs font-semibold text-[#44403C] tabular-nums">
+                  {displayedTabCustomers.length} dikhaye ja rahe hain
+                </span>
+              )}
+            </div>
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#44403C]" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Customer dhoondein (Bilal, Latifabad, Haji Akram)..."
-                className="w-full rounded-2xl border border-slate-200 bg-white pl-10 pr-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F6B4E] focus:outline-none"
+                className="w-full rounded-2xl border border-[#E8DCC3] bg-[#FFFEF8] pl-10 pr-4 py-2.5 text-sm text-[#2D1F0E] placeholder:text-[#78716C] focus:border-[#0F6B4E] focus:outline-none"
               />
             </div>
 
             <div className="space-y-3">
               {/* 1. Loading Skeletons */}
               {initialLoading || (!hasLoadedLedger && !ledgerLoadError) ? (
-                <div data-testid="customer-skeletons" className="space-y-3">
+                <div data-testid="customer-skeletons" className="space-y-3" aria-label="Loading customers">
                   {[0, 1, 2].map((idx) => (
                     <div
                       key={idx}
-                      className="rounded-2xl border border-slate-200 bg-white p-4 animate-pulse space-y-3"
+                      className="rounded-2xl border border-[#E8DCC3] bg-[#FFFEF8] p-4 space-y-3"
                     >
-                      <div className="flex justify-between">
-                        <div className="space-y-2">
-                          <div className="h-4 w-36 rounded bg-slate-200" />
-                          <div className="h-3 w-48 rounded bg-slate-100" />
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-2 flex-1">
+                          <div className="flex items-center gap-2">
+                            <div className="h-5 w-32 rounded khata-skeleton" />
+                            <div className="h-5 w-20 rounded-full khata-skeleton" />
+                          </div>
+                          <div className="h-3.5 w-44 rounded khata-skeleton" />
                         </div>
-                        <div className="h-5 w-20 rounded bg-slate-200" />
+                        <div className="space-y-1.5 text-right shrink-0">
+                          <div className="h-6 w-24 rounded khata-skeleton ml-auto" />
+                          <div className="h-3 w-20 rounded khata-skeleton ml-auto" />
+                        </div>
                       </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-100" />
+                      <div className="h-1.5 w-full rounded-full khata-skeleton" />
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E8DCC3]">
+                        <div className="h-3.5 w-40 rounded khata-skeleton" />
+                        <div className="h-7 w-16 rounded-lg khata-skeleton" />
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -807,7 +1047,7 @@ export default function KhataHomePage() {
                     type="button"
                     onClick={refreshData}
                     disabled={refreshing}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-700 px-4 py-2 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-700 px-4 py-2 text-xs font-bold text-white hover:bg-rose-800 active:scale-95 transition disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
                     Retry
@@ -856,17 +1096,34 @@ export default function KhataHomePage() {
                 </div>
               ) : (
                 <>
-                  {filteredCustomers.map((customer) => (
+                  {ledgerLoadError && (
+                    <div
+                      data-testid="ledger-stale-error-banner"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+                    >
+                      <span>Purana khata dikhaya ja raha hai — {ledgerLoadError}</span>
+                      <button
+                        type="button"
+                        onClick={refreshData}
+                        disabled={refreshing}
+                        className="rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-800 active:scale-95 transition disabled:opacity-50"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {displayedTabCustomers.map((customer) => (
                     <CustomerCard
                       key={customer.id}
                       customer={customer}
-                      highlighted={highlightedId === customer.id}
+                      highlighted={highlightedIds.includes(customer.id)}
                       onAskBalance={(c) => handleSendTurn({ text: `${c.name} ka hisaab batao` })}
                       onSelectCustomer={(c) => setSelectedCustomerId(c.id)}
                       onMutated={async (id) => {
                         await refreshData();
                         if (id) triggerHighlight(id);
                       }}
+                      onDeletedToast={showDeleteToast}
                     />
                   ))}
                 </>
@@ -876,20 +1133,29 @@ export default function KhataHomePage() {
         ) : activeTab === "transactions" ? (
           <RoznamchaTransactionsTab
             transactions={allTransactions}
-            highlightedId={highlightedId}
+            loading={initialLoading || (!hasLoadedLedger && !ledgerLoadError)}
+            error={ledgerLoadError}
+            onRetry={refreshData}
+            highlightedIds={highlightedIds}
             onMutated={async (id) => {
               await refreshData();
               if (id) triggerHighlight(id);
             }}
+            onDeletedToast={showDeleteToast}
           />
         ) : (
-          <OverdueAgingTab overdueData={overdueData} />
+          <OverdueAgingTab
+            overdueData={overdueData}
+            loading={initialLoading || (!hasLoadedLedger && !ledgerLoadError)}
+            error={ledgerLoadError}
+            onRetry={refreshData}
+          />
         )}
           </div>
         </div>
 
         {/* Footer Architecture Badge */}
-        <footer className="pt-2 text-center text-[11px] text-slate-400 flex items-center justify-center gap-1.5">
+        <footer className="pt-2 text-center text-[11px] font-medium text-[#44403C] flex items-center justify-center gap-1.5">
           <Waypoints className="h-3.5 w-3.5" />
           Google ADK · Google Gemini · A2A Protocol · Cloud Firestore
         </footer>
@@ -914,6 +1180,24 @@ export default function KhataHomePage() {
         onClose={() => setAddCustomerModalOpen(false)}
         onCreated={refreshData}
       />
+
+      {deleteToast && (
+        <div
+          data-testid="delete-toast"
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:right-6 z-40 mx-auto max-w-md flex items-center justify-between gap-3 rounded-2xl border-2 border-emerald-700 bg-[#0A513B] px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-xl"
+        >
+          <span className="truncate">{deleteToast}</span>
+          <button
+            type="button"
+            onClick={() => setDeleteToast(null)}
+            className="shrink-0 rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white hover:bg-white/25"
+          >
+            Band karein
+          </button>
+        </div>
+      )}
     </div>
   );
 }

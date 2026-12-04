@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import DeleteConfirmDialog from "@/components/DeleteConfirmDialog";
 import { deleteCustomer, updateCustomer } from "@/lib/api";
 import { maskPhone } from "@/lib/format";
 import type { Customer } from "@/lib/types";
@@ -22,6 +23,7 @@ interface CustomerCardProps {
   onAskBalance: (customer: Customer) => void;
   onSelectCustomer?: (customer: Customer) => void;
   onMutated?: (customerId?: string) => Promise<void> | void;
+  onDeletedToast?: (message: string) => void;
 }
 
 export default function CustomerCard({
@@ -30,13 +32,22 @@ export default function CustomerCard({
   onAskBalance,
   onSelectCustomer,
   onMutated,
+  onDeletedToast,
 }: CustomerCardProps) {
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteErr, setDeleteErr] = useState<string | null>(null);
   const [phoneInput, setPhoneInput] = useState(customer.phone || "");
   const [limitInput, setLimitInput] = useState(String(customer.creditLimit || 5000));
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (highlighted && cardRef.current) {
+      cardRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [highlighted]);
   const ratio =
     customer.creditLimit > 0
       ? Math.min(100, Math.round((customer.currentBalance / customer.creditLimit) * 100))
@@ -46,6 +57,8 @@ export default function CustomerCard({
 
   return (
     <div
+      ref={cardRef}
+      data-highlighted={highlighted ? "true" : undefined}
       role={onSelectCustomer ? "button" : undefined}
       tabIndex={onSelectCustomer ? 0 : undefined}
       onClick={() => {
@@ -60,14 +73,14 @@ export default function CustomerCard({
       }}
       className={`rounded-2xl border p-4 shadow-2xs transition-all duration-500 ${
         highlighted
-          ? "border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-400/70"
-          : "border-slate-200/90 bg-white hover:border-emerald-700/30"
+          ? "border-emerald-500 bg-emerald-50/90 ring-2 ring-emerald-400/70"
+          : "border-[#E8DCC3] bg-[#FFFEF8] hover:border-[#0F6B4E]/45"
       } ${onSelectCustomer && !editing && !confirmingDelete ? "cursor-pointer active:scale-[0.995]" : ""}`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-bold text-slate-900 truncate">
+            <h3 className="text-base font-bold text-[#2D1F0E] truncate">
               {customer.name}
             </h3>
             {customer.daysOverdue > 30 ? (
@@ -86,14 +99,14 @@ export default function CustomerCard({
             )}
           </div>
 
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#44403C]">
             <span className="inline-flex items-center gap-1">
-              <MapPin className="h-3 w-3 text-slate-400" />
+              <MapPin className="h-3 w-3 text-[#44403C]" />
               {customer.area}
             </span>
             {customer.phone && (
               <span className="inline-flex items-center gap-1 font-mono ltr-isolate">
-                <Phone className="h-3 w-3 text-slate-400" />
+                <Phone className="h-3 w-3 text-[#44403C]" />
                 {maskPhone(customer.phone)}
               </span>
             )}
@@ -104,15 +117,15 @@ export default function CustomerCard({
           <div
             className={`text-lg font-extrabold tracking-tight tabular-nums ${
               overLimit
-                ? "text-rose-600"
+                ? "text-[#DC2626]"
                 : customer.currentBalance > 0
-                ? "text-slate-900"
-                : "text-emerald-700"
+                ? "text-[#2D1F0E]"
+                : "text-[#15803D]"
             }`}
           >
             Rs. {customer.currentBalance.toLocaleString("en-PK")}
           </div>
-          <div className="text-[11px] text-slate-500 tabular-nums">
+          <div className="text-[11px] text-[#44403C] tabular-nums">
             Limit Rs. {customer.creditLimit.toLocaleString("en-PK")}
           </div>
         </div>
@@ -140,9 +153,9 @@ export default function CustomerCard({
         )}
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-        <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 truncate">
-          <ShoppingBag className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+      <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-[#E8DCC3]">
+        <span className="inline-flex items-center gap-1.5 text-xs text-[#44403C] truncate">
+          <ShoppingBag className="h-3.5 w-3.5 text-[#44403C] shrink-0" />
           <span className="truncate">{customer.lastItems || "No recent items"}</span>
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -270,46 +283,35 @@ export default function CustomerCard({
         </form>
       )}
 
-      {confirmingDelete && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs"
-        >
-          <span className="font-semibold text-rose-900">
-            &ldquo;{customer.name}&rdquo; ko hataein?
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setConfirmingDelete(false)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={async () => {
-                setSaving(true);
-                setErrMsg(null);
-                try {
-                  await deleteCustomer(customer.id);
-                  setConfirmingDelete(false);
-                  await onMutated?.();
-                } catch (err) {
-                  setErrMsg(err instanceof Error ? err.message : "Delete failed");
-                } finally {
-                  setSaving(false);
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700 disabled:opacity-50"
-            >
-              {saving && <Loader2 className="h-3 w-3 animate-spin" />}
-              Confirm Delete
-            </button>
-          </div>
-        </div>
-      )}
+      <DeleteConfirmDialog
+        open={confirmingDelete}
+        title="Delete karein?"
+        entrySummary={`${customer.name}${customer.area ? ` (${customer.area})` : ""} — Rs. ${Number(customer.currentBalance || 0).toLocaleString("en-PK")} baqaya, ${new Date().toLocaleDateString("en-PK", { day: "numeric", month: "short", timeZone: "Asia/Karachi" })}`}
+        deleting={saving}
+        error={deleteErr}
+        onCancel={() => {
+          if (!saving) {
+            setConfirmingDelete(false);
+            setDeleteErr(null);
+          }
+        }}
+        onConfirm={async () => {
+          setSaving(true);
+          setDeleteErr(null);
+          try {
+            await deleteCustomer(customer.id);
+            setConfirmingDelete(false);
+            await onMutated?.();
+            onDeletedToast?.(
+              `Delete ho gaya — ${customer.name}, Rs. ${Number(customer.currentBalance || 0).toLocaleString("en-PK")}`
+            );
+          } catch (err) {
+            setDeleteErr(err instanceof Error ? err.message : "Delete failed");
+          } finally {
+            setSaving(false);
+          }
+        }}
+      />
     </div>
   );
 }
