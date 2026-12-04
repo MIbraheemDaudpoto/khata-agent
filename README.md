@@ -1,6 +1,28 @@
 # Khata Agent — AI Munshi Workspace (DevFest Pakistan 2026 Buildathon)
 
-Voice-first Roman Urdu **udhaar & roznamcha ledger** built for Pakistani kiryana shopkeepers — featuring a real-time **AI Munshi Workspace** with live SSE tool streaming, interactive inline action cards, full CRUD synced to Cloud Firestore, and A2A multi-agent delegation.
+```
+ _  ___   _    _  _____  _         _    ____ _____ _   _ _____
+| |/ / | | |  / \|_   _|/ \       / \  / ___| ____| \ | |_   _|
+| ' /| |_| | / _ \ | | / _ \     / _ \| |  _|  _| |  \| | | |
+| . \|  _  |/ ___ \| |/ ___ \   / ___ \ |_| | |___| |\  | | |
+|_|\_\_| |_/_/   \_\_/_/   \_\_/   \_\____|_____|_| \_| |_|
+```
+
+> **"Bol do, likh diya — bas confirm kar lo."**
+>
+> *A voice-first Roman Urdu udhaar & roznamcha ledger for Pakistani kiryana shopkeepers. The shopkeeper speaks, the AI Munshi listens, and nothing is written until the shopkeeper says "Theek hai".*
+
+[![Live Demo](https://img.shields.io/badge/LIVE_DEMO-khata--frontend-0A513B?style=for-the-badge)](https://khata-frontend-581266852033.asia-south1.run.app)
+[![DevFest Pakistan 2026](https://img.shields.io/badge/DEVFEST_PAKISTAN_2026-Buildathon-D97706?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+[![GDG Live Pakistan](https://img.shields.io/badge/GDG_LIVE_PAKISTAN-Agents_of_Change-4285F4?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+[![Frontend](https://img.shields.io/badge/FRONTEND-Next.js_+_TypeScript-000000?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+[![Backend](https://img.shields.io/badge/BACKEND-FastAPI_+_Google_ADK-009688?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+[![Agents](https://img.shields.io/badge/AGENTS-ADK_+_A2A-7C3AED?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+[![AI](https://img.shields.io/badge/AI-Gemini_(Vertex_AI)-FF6F00?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+[![Database](https://img.shields.io/badge/DATABASE-Firestore-FFA000?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+[![TTS](https://img.shields.io/badge/TTS-Google_Cloud_TTS-0F6B4E?style=for-the-badge)](https://github.com/MIbraheemDaudpoto/khata-agent)
+
+[Live Demo](https://khata-frontend-581266852033.asia-south1.run.app) • [How to Run Locally](#how-to-run-locally) • [Architecture](#adk--a2a-architecture) • [What's New](#whats-new-dec-34-2026)
 
 ## The Problem
 
