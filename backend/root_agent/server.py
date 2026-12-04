@@ -227,7 +227,7 @@ def _sanitize_tts_text(text: str) -> str:
     cleaned = re.sub(r"(?m)^\s*[-•]+\s*", "", cleaned)
     cleaned = re.sub(r"\s+-\s+", " ", cleaned)
     cleaned = _EMOJI_RE.sub(" ", cleaned)
-    cleaned = re.sub(r"\bRs\.?\s*", "rupay ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bRs\.?\s*", "روپے ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
@@ -264,7 +264,7 @@ def _synthesize_urdu_tts_sync(text: str) -> str | None:
     """Synthesize Urdu MP3 audio via Google Cloud Text-to-Speech and return base64."""
     if not text or not text.strip():
         return None
-    voice_name = os.getenv("KHATA_TTS_VOICE", "ur-IN-Wavenet-A")
+    voice_name = os.getenv("KHATA_TTS_VOICE", "ur-IN-Chirp3-HD-Aoede")
     lang_code = "-".join(voice_name.split("-")[:2]) if "-" in voice_name else "ur-IN"
     client = _get_tts_client()
     response = client.synthesize_speech(

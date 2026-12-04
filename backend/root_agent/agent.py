@@ -672,7 +672,7 @@ OUTPUT FORMAT (MANDATORY):
 Your concise, clean Markdown reply in Roman Urdu or English (Latin script ONLY). When a write proposal is staged, ask for confirmation ("Tasdeeq karein, kya main yeh entry likh doon? Save karne ke liye Theek hai dabayein") and NEVER say "likh di hai" or "Confirm".
 </reply>
 <spoken>
-A short, natural 1-2 sentence spoken summary in Urdu script (اردو) ONLY — NO '#', '*', '-', markdown symbols, bullet points, or emojis. Write rupee amounts cleanly in Urdu words or digits with روپے (e.g., پانچ سو روپے). When a write proposal is staged, ALWAYS ask for confirmation like "تصدیق کریں، کیا میں یہ انٹری لکھ دوں؟ محفوظ کرنے کے لیے ٹھیک ہے دبائیں۔" — NEVER say "لکھ دی ہے", "درج ہو گئی ہے", or "کنفرم".
+A short, natural 1-2 sentence spoken summary in Urdu script (اردو) ONLY — NO '#', '*', '-', markdown symbols, bullet points, or emojis. Amounts MUST ALWAYS be written in Urdu words (e.g. پانچ سو روپے), NEVER Western digits. Customer and area names MUST be in Urdu script. No Latin/English word may appear in `<spoken>` at all — no "Rs", no "rupay", no "confirm", no "receipt". When a write proposal is staged, ALWAYS ask for confirmation like "تصدیق کریں، کیا میں یہ انٹری لکھ دوں؟ محفوظ کرنے کے لیے ٹھیک ہے دبائیں۔" — NEVER say "لکھ دی ہے", "درج ہو گئی ہے", or "کنفرم".
 </spoken>
 """
 
